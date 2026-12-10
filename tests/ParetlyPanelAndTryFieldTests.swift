@@ -781,12 +781,16 @@ final class ParetlyAboutWindowTests: XCTestCase {
       RunLoop.current.run(until: Date().addingTimeInterval(0.25))
     }
     XCTAssertTrue(shown.isVisible)
+    shown.displayIfNeeded()
     shown.contentView?.layoutSubtreeIfNeeded()
     let bounds = shown.contentView?.bounds ?? .zero
     XCTAssertGreaterThan(bounds.width, 100)
     XCTAssertGreaterThan(bounds.height, 100)
+    XCTAssertTrue(shown.title.contains("Paretly"), shown.title)
     let text = renderedText(shown.contentView) + "\n" + (shown.accessibilityLabel() ?? "")
     XCTAssertTrue(text.contains("0.1.0-beta.53"), text)
+    XCTAssertTrue(text.contains("build 53"), text)
+    XCTAssertTrue(text.contains("0a2f29a"), text)
     XCTAssertTrue(text.contains("Paretly"), text)
     return shown
   }

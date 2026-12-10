@@ -210,7 +210,10 @@ final class ParetlyAboutController: NSWindowController, NSWindowDelegate {
   }
 
   private func labelContent(_ identity: ParetlyAboutIdentity) {
-    let label = identity.versionLine.isEmpty ? identity.name : identity.versionLine
+    // Headless tests never see SwiftUI Text as an NSTextField. The label is
+    // the name and the version line the panel draws, so both are readable.
+    let version = identity.versionLine
+    let label = version.isEmpty ? identity.name : "\(identity.name) \(version)"
     window?.setAccessibilityIdentifier("ParetlyAbout")
     window?.setAccessibilityLabel(label)
     window?.contentView?.setAccessibilityIdentifier("ParetlyAbout")
