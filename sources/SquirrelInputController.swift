@@ -230,29 +230,9 @@ final class SquirrelInputController: IMKInputController, SquirrelPanelInput {
   }
 
   override func menu() -> NSMenu! {
-    let menu = NSMenu(title: NSLocalizedString("Paretly", comment: "Menu title"))
-    for entry in ParetlyInputMenu.entries {
-      menu.addItem(makeMenuItem(entry))
-    }
-    return menu
-  }
-
-  private func makeMenuItem(_ entry: ParetlyMenuEntry) -> NSMenuItem {
-    switch entry {
-    case .separator:
-      return .separator()
-    case .item(let spec):
-      let item = NSMenuItem(
-        title: NSLocalizedString(spec.titleKey, comment: "Menu item"),
-        action: selector(for: spec.action),
-        keyEquivalent: spec.keyEquivalent
-      )
-      item.target = self
-      if spec.usesControlOption {
-        item.keyEquivalentModifierMask = [.control, .option]
-      }
-      return item
-    }
+    // Target is this controller, not nil. The menu bar's responder chain does
+    // not reach an input controller while the process is an accessory.
+    ParetlyInputMenuItems.menu(target: self) { self.selector(for: $0) }
   }
 
   private func selector(for action: ParetlyMenuAction) -> Selector {
@@ -608,7 +588,9 @@ private extension SquirrelInputController {
     client.attributes(forCharacterIndex: 0, lineHeightRectangle: &inputPos)
     if let panel = NSApp.squirrelAppDelegate.panel {
       panel.releaseAnchor()
-      panel.position = inputPos
+      // Chromium returns a zero or off-window rect. adoptClientRect keeps the
+      // panel on the screen where the user is typing.
+      panel.adoptClientRect(inputPos)
       panel.inputController = self
       panel.update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates, comments: comments, labels: labels,
                    highlighted: highlighted, page: page, lastPage: lastPage, update: true)

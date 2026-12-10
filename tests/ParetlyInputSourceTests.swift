@@ -210,14 +210,19 @@ final class ParetlyInputSourceTests: XCTestCase {
     let handled = try XCTUnwrap(main.range(of: "if handled {"))
     XCTAssertTrue(main[handled.upperBound...].contains("rime_get_api_stdbool()"))
 
+    let activation = try text("sources/AppKitSupport.swift")
+    XCTAssertTrue(activation.contains("TransformProcessType"))
+    XCTAssertTrue(activation.contains("kProcessTransformToForegroundApplication"))
+    XCTAssertTrue(activation.contains("kProcessTransformToUIElementApplication"))
+    XCTAssertTrue(activation.contains("ParetlyActivationChoice.forVisibleUI"))
+    XCTAssertTrue(activation.contains("setActivationPolicy(choice.policy)"))
+    XCTAssertTrue(activation.contains("ParetlyMainMenu.install()"))
+    XCTAssertTrue(activation.contains("guard foreground != showDock else { return }"))
+
     let window = try text("sources/ParetlySettingsWindow.swift")
-    XCTAssertTrue(window.contains("TransformProcessType"))
-    XCTAssertTrue(window.contains("kProcessTransformToForegroundApplication"))
-    XCTAssertTrue(window.contains("kProcessTransformToUIElementApplication"))
-    XCTAssertTrue(window.contains("ParetlyActivationChoice.forVisibleUI"))
-    XCTAssertTrue(window.contains("setActivationPolicy(choice.policy)"))
-    XCTAssertTrue(window.contains("ParetlyMainMenu.install()"))
+    XCTAssertFalse(window.contains("setActivationPolicy("))
     XCTAssertFalse(window.contains("orderFrontRegardless"))
+    XCTAssertFalse(window.contains("TransformProcessType"))
     let promote = try XCTUnwrap(window.range(of: "ParetlyWindowActivation.promote()"))
     let install = try XCTUnwrap(window.range(of: "installWindow()"))
     XCTAssertLessThan(promote.lowerBound, install.lowerBound)
@@ -225,7 +230,9 @@ final class ParetlyInputSourceTests: XCTestCase {
     for path in [
       "sources/ParetlyUpdateController.swift",
       "sources/SquirrelApplicationDelegate.swift",
-      "sources/ParetlySettingsView.swift"
+      "sources/ParetlySettingsView.swift",
+      "sources/ParetlySettingsWindow.swift",
+      "sources/ParetlyAboutWindow.swift"
     ] {
       let source = try text(path)
       XCTAssertFalse(source.contains("setActivationPolicy("), path)

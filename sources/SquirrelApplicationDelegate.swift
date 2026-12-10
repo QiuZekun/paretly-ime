@@ -61,7 +61,13 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   func applicationWillFinishLaunching(_ notification: Notification) {
     panel = SquirrelPanel(position: .zero)
     addObservers()
-    ParetlyMenuActions.shared.onAbout = { ParetlyAboutController.shared.present() }
+    ParetlyWindowActivation.occupancy = {
+      ParetlyWindowActivation.Occupancy(
+        settings: ParetlySettingsController.shared.window,
+        about: ParetlyAboutController.shared.window,
+        update: ParetlyUpdatePresenter.shared.hasVisibleUI
+      )
+    }
     ParetlyMenuActions.shared.onSettings = { ParetlySettingsController.shared.present() }
     ParetlyMenuActions.shared.onUpdates = { ParetlyUpdatePresenter.shared.checkManually() }
     ParetlyMenuActions.shared.onCloseSettings = {

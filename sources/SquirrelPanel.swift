@@ -48,6 +48,9 @@ final class SquirrelPanel: NSPanel {
   /// Settings window the try-field last attached. Ordering the panel front
   /// can drop `parent` while that field is still the client.
   private weak var anchorWindow: NSWindow?
+  /// Last caret that actually intersected a screen. Electron often reports
+  /// a zero rect on the next key; this is where the panel stays.
+  private var lastValidCaret: NSRect?
 
   init(position: NSRect) {
     self.position = position
@@ -221,6 +224,41 @@ final class SquirrelPanel: NSPanel {
     level = window.level
     remainVisibleWhenInactive()
     prepareClearWindow()
+  }
+
+  /// Settings has closed, or the next client is not the try-field.
+  /// A panel that is still a child of that window is ordered out with it
+  /// and does not come back in Typora. An external panel is left alone.
+  func detachFromSettings() {
+    let anchored = aboveParent || anchorWindow != nil || parent != nil
+    releaseAnchor()
+    if anchored {
+      orderOut(nil)
+    }
+  }
+
+  /// Place the panel for a client caret. A zero, NaN, or off-window rect
+  /// keeps the last good caret on this screen, or the pointer / front window.
+  func adoptClientRect(_ client: NSRect) {
+    var windows: [NSRect] = []
+    if let key = NSApp.keyWindow, key !== self {
+      let frame = key.frame
+      if frame.width > 40, frame.height > 40 {
+        windows.append(frame)
+      }
+    }
+    if let foreign = ParetlyCaretRect.frontmostForeignWindowFrame() {
+      windows.append(foreign)
+    }
+    let resolved = ParetlyCaretRect.resolve(
+      client: client,
+      screens: NSScreen.screens.map(\.frame),
+      lastValid: lastValidCaret,
+      mouse: NSEvent.mouseLocation,
+      clientWindows: windows
+    )
+    lastValidCaret = resolved.lastValid
+    position = resolved.rect
   }
 
   /// Drop the settings-window parent so the next client gets the normal panel.
@@ -567,12 +605,20 @@ private extension SquirrelPanel {
   }
 
   func currentScreen() {
-    if let screen = NSScreen.main {
+    let screens = NSScreen.screens
+    if position.origin.x.isFinite, position.origin.y.isFinite,
+       let screen = screens.first(where: { $0.frame.insetBy(dx: -2, dy: -2).contains(position.origin) }) {
       screenRect = screen.frame
+      return
     }
-    for screen in NSScreen.screens where screen.frame.contains(position.origin) {
+    if let screen = NSScreen.main ?? screens.first {
       screenRect = screen.frame
-      break
+      return
+    }
+    // No display list (or a NaN caret). A zero screen rect makes the panel
+    // size zero, which is an invisible candidate window.
+    if screenRect.width < 2 || screenRect.height < 2 {
+      screenRect = NSRect(x: 0, y: 0, width: 1440, height: 900)
     }
   }
 
@@ -662,6 +708,16 @@ private extension SquirrelPanel {
     if panelRect.minY < screenRect.minY {
       panelRect.origin.y = screenRect.minY
     }
+    if panelRect.width < 1 || panelRect.height < 1 || !panelRect.origin.x.isFinite || !panelRect.origin.y.isFinite {
+      let width = min(160, max(screenRect.width, 160))
+      let height = min(40, max(screenRect.height, 40))
+      panelRect = NSRect(
+        x: screenRect.midX - width / 2,
+        y: screenRect.midY - height / 2,
+        width: width,
+        height: height
+      )
+    }
     self.setFrame(panelRect, display: true)
 
     // rotate the view, the core in vertical mode!
@@ -706,6 +762,14 @@ private extension SquirrelPanel {
     // has to be false first, or WindowServer still leaves the panel offscreen
     // while another app is key — including after Settings demotes this
     // process back to a UI element.
+    if aboveParent && anchorWindow == nil && parent == nil {
+      aboveParent = false
+    }
+    if !aboveParent && (parent != nil || anchorWindow != nil) {
+      // Still parented to a Settings window that has since closed. A child
+      // of an ordered-out window stays offscreen no matter the level.
+      releaseAnchor()
+    }
     if aboveParent, let window = anchorWindow ?? parent {
       // Order while detached, then parent. orderFrontRegardless on a child
       // that deploy ordered out does not raise it over the key window, and

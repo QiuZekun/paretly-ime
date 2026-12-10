@@ -8,7 +8,6 @@
 //  See LICENSE.txt.
 
 import AppKit
-import Carbon
 import SwiftUI
 
 enum ThemeSlot: Hashable {
@@ -236,115 +235,6 @@ final class ParetlySettingsModel: ObservableObject {
   }
 }
 
-enum ParetlyAppIcon {
-  static var image: NSImage? {
-    if let icon = NSApp.applicationIconImage, icon.size.width > 1, icon.size.height > 1 {
-      return icon
-    }
-    return NSImage(named: NSImage.applicationIconName)
-  }
-}
-
-enum ParetlyWindowActivation {
-  /// True after this process has been transformed to a foreground app.
-  /// The transform keeps a single Dock tile. `setActivationPolicy` is what
-  /// gives that foreground app Paretly's menu bar, and `.accessory` on the
-  /// way out drops the tile again.
-  private static var foreground = false
-
-  static func show(_ window: NSWindow?) {
-    promote()
-    // TransformProcessType is applied by the window server after this turn.
-    // A single makeKeyAndOrderFront before that lands behind the app that
-    // opened the launcher. Repeat once the type has changed, and once more
-    // after the launcher has exited and yielded the activation.
-    let generation = nextShow()
-    bringToFront(window, requireVisible: false)
-    DispatchQueue.main.async {
-      guard generation == showGeneration else { return }
-      bringToFront(window, requireVisible: true)
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-      guard generation == showGeneration else { return }
-      bringToFront(window, requireVisible: true)
-    }
-  }
-
-  private static var showGeneration = 0
-
-  private static func nextShow() -> Int {
-    showGeneration += 1
-    return showGeneration
-  }
-
-  /// One Dock tile while a window or update panel is on screen.
-  /// Call this before the window is created. A window created while the
-  /// process is still an agent registers a tile of its own.
-  static func promote() {
-    apply(.regular)
-  }
-
-  /// The closing window is still visible from `windowWillClose`, so callers
-  /// pass it and it is left out of the count. Hide on the next turn so the
-  /// transform does not overlap the Dock's show animation.
-  static func sync(ignoring closing: NSWindow? = nil) {
-    apply(ParetlyActivationChoice.forVisibleUI(
-      settings: occupiesDock(ParetlySettingsController.shared.window, ignoring: closing),
-      about: occupiesDock(ParetlyAboutController.shared.window, ignoring: closing),
-      update: ParetlyUpdatePresenter.shared.hasVisibleUI
-    ))
-  }
-
-  private static func occupiesDock(_ window: NSWindow?, ignoring: NSWindow?) -> Bool {
-    guard let window, window !== ignoring else { return false }
-    return window.isVisible || window.isMiniaturized
-  }
-
-  private static func apply(_ choice: ParetlyActivationChoice) {
-    let showDock = choice == .regular
-    if showDock {
-      ParetlyMainMenu.install()
-    }
-    guard foreground != showDock else { return }
-    var psn = ProcessSerialNumber(highLongOfPSN: 0, lowLongOfPSN: UInt32(kCurrentProcess))
-    let state = ProcessApplicationTransformState(
-      showDock ? kProcessTransformToForegroundApplication : kProcessTransformToUIElementApplication
-    )
-    // Replaces the process type. A second call with the same type is skipped
-    // above; repeating a policy change is what leaves the extra tile.
-    // The activation policy is changed once in the same transition: `.regular`
-    // while a window is open so the menu bar is Paretly's, `.accessory` when
-    // the last window closes so the Dock tile does not stay.
-    guard TransformProcessType(&psn, state) == 0 else { return }
-    foreground = showDock
-    _ = NSApp.setActivationPolicy(choice.policy)
-  }
-
-  private static func bringToFront(_ window: NSWindow?, requireVisible: Bool) {
-    guard let window else { return }
-    // A follow-up pass must not reopen a window the user already closed.
-    // Miniaturized windows are not visible; only the first pass restores them.
-    if requireVisible && !window.isVisible {
-      return
-    }
-    activateIgnoringOtherApps()
-    if window.isMiniaturized {
-      window.deminiaturize(nil)
-    }
-    window.makeKeyAndOrderFront(nil)
-  }
-
-  /// `NSApp.activate()` on macOS 14+ does not come forward while another app
-  /// is active (`activate(options:)` is not the replacement; the no-argument
-  /// method only requests activation). `ignoringOtherApps` still raises the
-  /// process. The launcher also calls `activate(from:)` so the request is
-  /// allowed.
-  static func activateIgnoringOtherApps() {
-    _ = NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-    NSApp.activate(ignoringOtherApps: true)
-  }
-}
-
 final class ParetlyAuxiliaryWindow: NSWindow {
   override func addChildWindow(_ childWin: NSWindow, ordered place: NSWindow.OrderingMode) {
     // Parenting the candidate panel to this titled window otherwise gives
@@ -412,7 +302,13 @@ final class ParetlySettingsController: NSWindowController, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     ParetlyTryTyping.shared.end()
+    // The try-field parents the candidate panel to this window. Closing
+    // Settings has to drop that parent even when the field is no longer the
+    // first responder; a child of an ordered-out window never appears in
+    // Typora or any other client.
+    NSApp.squirrelAppDelegate.panel?.detachFromSettings()
     let closing = notification.object as? NSWindow
+    ParetlyWindowActivation.noteClosed(closing)
     DispatchQueue.main.async {
       ParetlyWindowActivation.sync(ignoring: closing)
     }
@@ -454,50 +350,5 @@ final class ParetlySettingsController: NSWindowController, NSWindowDelegate {
       window.center()
     }
     window.standardWindowButton(.zoomButton)?.isEnabled = false
-  }
-}
-
-final class ParetlyAboutController: NSWindowController, NSWindowDelegate {
-  static let shared = ParetlyAboutController()
-
-  func present() {
-    ParetlyWindowActivation.promote()
-    if window == nil {
-      installWindow()
-      window?.center()
-    }
-    ParetlyWindowActivation.show(window)
-  }
-
-  func windowWillClose(_ notification: Notification) {
-    let closing = notification.object as? NSWindow
-    DispatchQueue.main.async {
-      ParetlyWindowActivation.sync(ignoring: closing)
-    }
-  }
-
-  private func installWindow() {
-    let host = NSHostingController(rootView: ParetlyAboutPanelView())
-    // standardBounds lets the scroll view collapse to an empty window.
-    host.sizingOptions = []
-    let window = ParetlyAuxiliaryWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 460, height: 540),
-      styleMask: [.titled, .closable],
-      backing: .buffered,
-      defer: false
-    )
-    window.title = NSLocalizedString("About Paretly", comment: "About")
-    window.titleVisibility = .visible
-    window.titlebarAppearsTransparent = false
-    window.isReleasedWhenClosed = false
-    window.isRestorable = false
-    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-    let size = NSSize(width: 460, height: 540)
-    window.contentMinSize = size
-    window.contentMaxSize = size
-    window.setContentSize(size)
-    window.delegate = self
-    window.contentViewController = host
-    self.window = window
   }
 }
