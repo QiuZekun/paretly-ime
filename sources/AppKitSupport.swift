@@ -131,12 +131,17 @@ final class ParetlyMenuActions: NSObject {
 
 enum ParetlyMainMenu {
   static func install() {
+    // `NSApp` is nil until the shared application exists. A unit test, and
+    // the input method before `applicationWillFinishLaunching`, both hit
+    // that. `NSApplication.shared` creates it and fills `NSApp`.
+    let app = NSApplication.shared
     let menu = make()
-    NSApp.mainMenu = menu
-    NSApp.windowsMenu = menu.items.first { $0.submenu != nil && $0.title == menuTitle("Window") }?.submenu
+    app.mainMenu = menu
+    app.windowsMenu = menu.items.first { $0.submenu != nil && $0.title == menuTitle("Window") }?.submenu
   }
 
   static func make() -> NSMenu {
+    _ = NSApplication.shared
     let menu = NSMenu()
     menu.addItem(topItem("Paretly", submenu: appMenu()))
     menu.addItem(topItem("Edit", submenu: editMenu()))
@@ -151,9 +156,10 @@ enum ParetlyMainMenu {
     menu.addItem(item("Settings…", action: #selector(ParetlyMenuActions.showSettings(_:)), key: ",", modifiers: [.command]))
     menu.addItem(item("Check for Updates…", action: #selector(ParetlyMenuActions.checkForUpdates(_:)), key: "", modifiers: []))
     menu.addItem(.separator())
-    menu.addItem(item("Hide Paretly", action: #selector(NSApplication.hide(_:)), key: "h", modifiers: [.command], target: NSApp))
-    menu.addItem(item("Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), key: "h", modifiers: [.command, .option], target: NSApp))
-    menu.addItem(item("Show All", action: #selector(NSApplication.unhideAllApplications(_:)), key: "", modifiers: [], target: NSApp))
+    let app = NSApplication.shared
+    menu.addItem(item("Hide Paretly", action: #selector(NSApplication.hide(_:)), key: "h", modifiers: [.command], target: app))
+    menu.addItem(item("Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), key: "h", modifiers: [.command, .option], target: app))
+    menu.addItem(item("Show All", action: #selector(NSApplication.unhideAllApplications(_:)), key: "", modifiers: [], target: app))
     menu.addItem(.separator())
     let close = item("Close Settings", action: #selector(ParetlyMenuActions.closeSettings(_:)), key: "q", modifiers: [.command])
     menu.addItem(close)
@@ -236,7 +242,8 @@ enum ParetlyInputMenuItems {
 
 enum ParetlyAppIcon {
   static var image: NSImage? {
-    if let icon = NSApp.applicationIconImage, icon.size.width > 1, icon.size.height > 1 {
+    let app = NSApplication.shared
+    if let icon = app.applicationIconImage, icon.size.width > 1, icon.size.height > 1 {
       return icon
     }
     return NSImage(named: NSImage.applicationIconName)
@@ -376,8 +383,9 @@ enum ParetlyWindowActivation {
   /// process. The launcher also calls `activate(from:)` so the request is
   /// allowed.
   static func activateIgnoringOtherApps() {
+    let app = NSApplication.shared
     _ = NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-    NSApp.activate(ignoringOtherApps: true)
+    app.activate(ignoringOtherApps: true)
   }
 }
 
