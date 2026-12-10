@@ -559,7 +559,7 @@ final class ParetlyCaretRectTests: XCTestCase {
     let screens = [primary, secondary]
     XCTAssertFalse(ParetlyCaretRect.isUsable(.zero, screens: screens, clientWindows: [typora]))
     XCTAssertFalse(ParetlyCaretRect.isUsable(
-      NSRect(x: .nan, y: 10, width: 1, height: 16),
+      NSRect(x: CGFloat.nan, y: 10, width: 1, height: 16),
       screens: screens,
       clientWindows: []
     ))
@@ -735,7 +735,7 @@ final class ParetlyAboutWindowTests: XCTestCase {
     XCTAssertIdentical(target, ParetlyMenuActions.shared)
     XCTAssertTrue(target.responds(to: action))
 
-    ParetlyAboutController.shared.identityForNextPresentation = known
+    ParetlyAboutController.identityForNextPresentation = known
     _ = target.perform(action, with: item)
 
     assertAboutIsShowing()
@@ -757,7 +757,7 @@ final class ParetlyAboutWindowTests: XCTestCase {
     XCTAssertTrue(target.responds(to: action))
     XCTAssertTrue(menu.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.target != nil })
 
-    ParetlyAboutController.shared.identityForNextPresentation = known
+    ParetlyAboutController.identityForNextPresentation = known
     _ = target.perform(action)
     let window = assertAboutIsShowing()
 
@@ -794,34 +794,48 @@ final class ParetlyAboutWindowTests: XCTestCase {
   private func renderedText(_ view: NSView?) -> String {
     guard let view else { return "" }
     var parts: [String] = []
-    var seen: Set<ObjectIdentifier> = []
-    func visit(_ object: NSObject) {
-      let id = ObjectIdentifier(object)
+    var seen = Set<ObjectIdentifier>()
+    func append(_ label: String?) {
+      guard let label, !label.isEmpty else { return }
+      parts.append(label)
+    }
+    func visitView(_ view: NSView) {
+      let id = ObjectIdentifier(view)
       guard seen.insert(id).inserted else { return }
-      if let label = object.accessibilityLabel(), !label.isEmpty {
-        parts.append(label)
+      append(view.accessibilityLabel())
+      if let value = view.accessibilityValue() as? String {
+        append(value)
       }
-      if let value = object.accessibilityValue() as? String, !value.isEmpty {
-        parts.append(value)
+      if let field = view as? NSTextField {
+        append(field.stringValue)
       }
-      if let field = object as? NSTextField {
-        parts.append(field.stringValue)
+      if let textView = view as? NSTextView {
+        append(textView.string)
       }
-      if let textView = object as? NSTextView {
-        parts.append(textView.string)
+      for subview in view.subviews {
+        visitView(subview)
       }
-      if let view = object as? NSView {
-        for subview in view.subviews {
-          visit(subview)
-        }
+      visitChildren(view.accessibilityChildren())
+    }
+    func visitElement(_ element: NSAccessibilityElement) {
+      let id = ObjectIdentifier(element)
+      guard seen.insert(id).inserted else { return }
+      append(element.accessibilityLabel())
+      if let value = element.accessibilityValue() as? String {
+        append(value)
       }
-      if let children = object.accessibilityChildren() as? [NSObject] {
-        for child in children {
-          visit(child)
+      visitChildren(element.accessibilityChildren())
+    }
+    func visitChildren(_ children: [Any]?) {
+      for child in children ?? [] {
+        if let subview = child as? NSView {
+          visitView(subview)
+        } else if let element = child as? NSAccessibilityElement {
+          visitElement(element)
         }
       }
     }
-    visit(view)
+    visitView(view)
     return parts.joined(separator: "\n")
   }
 }

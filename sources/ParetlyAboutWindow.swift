@@ -158,8 +158,9 @@ final class ParetlyAboutController: NSWindowController, NSWindowDelegate {
   private func installWindow(identity: ParetlyAboutIdentity) {
     let host = ParetlyAboutHost(rootView: ParetlyAboutPanelView(identity: identity))
     // `.standardBounds` asks the scroll view for an ideal size and gets zero.
+    // Deployment target is macOS 13.0. `safeAreaRegions` is 13.3, so the
+    // fixed frame and viewDidLayout keep the content size instead.
     host.sizingOptions = []
-    host.safeAreaRegions = []
     let size = ParetlyAboutMetrics.size
     let view = host.view
     view.translatesAutoresizingMaskIntoConstraints = true
