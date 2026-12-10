@@ -12,6 +12,7 @@
 //  librime.
 
 import AppKit
+import Carbon
 import CoreServices
 
 infix operator ?= : AssignmentPrecedence
@@ -111,12 +112,16 @@ enum ParetlyTermination {
 final class ParetlyMenuActions: NSObject {
   static let shared = ParetlyMenuActions()
 
-  var onAbout: (() -> Void)?
   var onSettings: (() -> Void)?
   var onUpdates: (() -> Void)?
   var onCloseSettings: (() -> Void)?
 
-  @objc func showAbout(_ sender: Any?) { onAbout?() }
+  /// Settings menu bar and the input menu both land here. The target is this
+  /// object, not the responder chain: an input method is an accessory app and
+  /// the chain does not reach the input controller from the menu bar.
+  @objc func showAbout(_ sender: Any?) {
+    ParetlyAboutController.shared.present()
+  }
   @objc func showSettings(_ sender: Any?) { onSettings?() }
   @objc func checkForUpdates(_ sender: Any?) { onUpdates?() }
 
@@ -195,6 +200,184 @@ enum ParetlyMainMenu {
 
   private static func menuTitle(_ key: String) -> String {
     NSLocalizedString(key, comment: "Menu")
+  }
+}
+
+/// Input-source menu. Every item has an explicit target. A nil target would
+/// walk the responder chain, which does not include the input controller
+/// while Paretly is an accessory app.
+enum ParetlyInputMenuItems {
+  static func menu(target: AnyObject, action: (ParetlyMenuAction) -> Selector) -> NSMenu {
+    let menu = NSMenu(title: NSLocalizedString("Paretly", comment: "Menu title"))
+    for entry in ParetlyInputMenu.entries {
+      switch entry {
+      case .separator:
+        menu.addItem(.separator())
+      case .item(let spec):
+        menu.addItem(make(spec, target: target, action: action(spec.action)))
+      }
+    }
+    return menu
+  }
+
+  static func make(_ spec: ParetlyMenuItemSpec, target: AnyObject, action: Selector) -> NSMenuItem {
+    let item = NSMenuItem(
+      title: NSLocalizedString(spec.titleKey, comment: "Menu item"),
+      action: action,
+      keyEquivalent: spec.keyEquivalent
+    )
+    item.target = target
+    if spec.usesControlOption {
+      item.keyEquivalentModifierMask = [.control, .option]
+    }
+    return item
+  }
+}
+
+enum ParetlyAppIcon {
+  static var image: NSImage? {
+    if let icon = NSApp.applicationIconImage, icon.size.width > 1, icon.size.height > 1 {
+      return icon
+    }
+    return NSImage(named: NSImage.applicationIconName)
+  }
+}
+
+enum ParetlyWindowActivation {
+  struct Occupancy {
+    var settings: NSWindow?
+    var about: NSWindow?
+    var update: Bool
+  }
+
+  /// The app delegate fills this with the Settings window, the About window,
+  /// and the update panel. Empty until then, so a test that never opens those
+  /// windows does not keep a Dock tile.
+  static var occupancy: () -> Occupancy = {
+    Occupancy(settings: nil, about: nil, update: false)
+  }
+
+  /// True after this process has been transformed to a foreground app.
+  /// The transform keeps a single Dock tile. `setActivationPolicy` is what
+  /// gives that foreground app Paretly's menu bar, and `.accessory` on the
+  /// way out drops the tile again.
+  private static var foreground = false
+  private static var showGeneration = 0
+  private static let runningUnderTests = {
+    let env = ProcessInfo.processInfo.environment
+    return env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil
+  }()
+  /// Windows the user closed during `show`. A follow-up pass must not treat
+  /// "not visible yet" the same way: the activation-policy change orders a
+  /// brand-new window out, and bailing there is why About never appeared.
+  private static var closedIDs: Set<ObjectIdentifier> = []
+
+  static func show(_ window: NSWindow?) {
+    guard let window else { return }
+    closedIDs.remove(ObjectIdentifier(window))
+    promote()
+    // TransformProcessType is applied by the window server after this turn.
+    // A single makeKeyAndOrderFront before that lands behind the app that
+    // opened the launcher, or is ordered out by the policy change. Repeat
+    // once the type has changed, and once more after the launcher has exited.
+    let generation = nextShow()
+    bringToFront(window, restoreMiniaturized: true)
+    DispatchQueue.main.async {
+      guard generation == showGeneration else { return }
+      bringToFront(window, restoreMiniaturized: false)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+      guard generation == showGeneration else { return }
+      bringToFront(window, restoreMiniaturized: false)
+    }
+  }
+
+  static func noteClosed(_ window: NSWindow?) {
+    guard let window else { return }
+    closedIDs.insert(ObjectIdentifier(window))
+  }
+
+  private static func nextShow() -> Int {
+    showGeneration += 1
+    return showGeneration
+  }
+
+  /// One Dock tile while a window or update panel is on screen.
+  /// Call this before the window is created. A window created while the
+  /// process is still an agent registers a tile of its own.
+  static func promote() {
+    apply(.regular)
+  }
+
+  /// The closing window is still visible from `windowWillClose`, so callers
+  /// pass it and it is left out of the count. Hide on the next turn so the
+  /// transform does not overlap the Dock's show animation.
+  static func sync(ignoring closing: NSWindow? = nil) {
+    let current = occupancy()
+    apply(ParetlyActivationChoice.forVisibleUI(
+      settings: occupiesDock(current.settings, ignoring: closing),
+      about: occupiesDock(current.about, ignoring: closing),
+      update: current.update
+    ))
+  }
+
+  private static func occupiesDock(_ window: NSWindow?, ignoring: NSWindow?) -> Bool {
+    guard let window, window !== ignoring else { return false }
+    return window.isVisible || window.isMiniaturized
+  }
+
+  private static func apply(_ choice: ParetlyActivationChoice) {
+    let showDock = choice == .regular
+    if showDock {
+      ParetlyMainMenu.install()
+    }
+    guard foreground != showDock else { return }
+    // xctest is already a regular app. Transforming it to an accessory on
+    // window close hides every later test window. The input method process
+    // is the one that has to change policy.
+    if Self.runningUnderTests {
+      foreground = showDock
+      return
+    }
+    var psn = ProcessSerialNumber(highLongOfPSN: 0, lowLongOfPSN: UInt32(kCurrentProcess))
+    let state = ProcessApplicationTransformState(
+      showDock ? kProcessTransformToForegroundApplication : kProcessTransformToUIElementApplication
+    )
+    // Replaces the process type. A second call with the same type is skipped
+    // above; repeating a policy change is what leaves the extra tile.
+    // The activation policy is changed once in the same transition: `.regular`
+    // while a window is open so the menu bar is Paretly's, `.accessory` when
+    // the last window closes so the Dock tile does not stay.
+    guard TransformProcessType(&psn, state) == 0 else { return }
+    foreground = showDock
+    _ = NSApp.setActivationPolicy(choice.policy)
+  }
+
+  private static func bringToFront(_ window: NSWindow, restoreMiniaturized: Bool) {
+    if closedIDs.contains(ObjectIdentifier(window)) { return }
+    activateIgnoringOtherApps()
+    if restoreMiniaturized && window.isMiniaturized {
+      window.deminiaturize(nil)
+    } else if window.isMiniaturized {
+      // A later pass must not undo a minimize the user just did.
+      return
+    }
+    // A window the policy change ordered out is not miniaturized; order it
+    // front again even though the first pass already ran.
+    window.makeKeyAndOrderFront(nil)
+    if !window.isVisible {
+      window.orderFrontRegardless()
+    }
+  }
+
+  /// `NSApp.activate()` on macOS 14+ does not come forward while another app
+  /// is active (`activate(options:)` is not the replacement; the no-argument
+  /// method only requests activation). `ignoringOtherApps` still raises the
+  /// process. The launcher also calls `activate(from:)` so the request is
+  /// allowed.
+  static func activateIgnoringOtherApps() {
+    _ = NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+    NSApp.activate(ignoringOtherApps: true)
   }
 }
 

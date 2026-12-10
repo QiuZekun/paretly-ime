@@ -443,7 +443,11 @@ final class ParetlyMenuBarTests: XCTestCase {
     XCTAssertEqual(menu.items.map(\.title), ["Paretly", "Edit", "Window"])
 
     let app = try XCTUnwrap(menu.items[0].submenu)
-    XCTAssertEqual(title(app, "About Paretly")?.action, #selector(ParetlyMenuActions.showAbout(_:)))
+    let about = try XCTUnwrap(title(app, "About Paretly"))
+    let aboutAction = try XCTUnwrap(about.action)
+    XCTAssertEqual(aboutAction, #selector(ParetlyMenuActions.showAbout(_:)))
+    XCTAssertIdentical(about.target as AnyObject?, ParetlyMenuActions.shared)
+    XCTAssertTrue((about.target as AnyObject).responds(to: aboutAction))
     let settings = try XCTUnwrap(title(app, "Settings…"))
     XCTAssertEqual(settings.keyEquivalent, ",")
     XCTAssertTrue(settings.keyEquivalentModifierMask.contains(.command))
@@ -544,4 +548,288 @@ private struct TryFieldHeightProbe: View {
     }
     .frame(width: 800, height: 360, alignment: .center)
   }
+}
+
+final class ParetlyCaretRectTests: XCTestCase {
+  private let primary = NSRect(x: 0, y: 0, width: 800, height: 900)
+  private let secondary = NSRect(x: 800, y: 0, width: 1440, height: 900)
+  private var typora: NSRect { NSRect(x: 900, y: 80, width: 1100, height: 720) }
+
+  func testZeroAndGarbageRectsFallBackOntoTheClientScreen() {
+    let screens = [primary, secondary]
+    XCTAssertFalse(ParetlyCaretRect.isUsable(.zero, screens: screens, clientWindows: [typora]))
+    XCTAssertFalse(ParetlyCaretRect.isUsable(
+      NSRect(x: .nan, y: 10, width: 1, height: 16),
+      screens: screens,
+      clientWindows: []
+    ))
+    XCTAssertFalse(ParetlyCaretRect.isUsable(
+      NSRect(x: 0, y: 0, width: 10, height: 8000),
+      screens: screens,
+      clientWindows: []
+    ))
+
+    // A 1pt-tall caret at the origin is on the primary screen, but it does
+    // not meet Typora. Chromium sometimes returns window coordinates like this.
+    let corner = NSRect(x: 0, y: 0, width: 2, height: 16)
+    XCTAssertFalse(ParetlyCaretRect.isUsable(corner, screens: screens, clientWindows: [typora]))
+    XCTAssertTrue(ParetlyCaretRect.isUsable(corner, screens: screens, clientWindows: []))
+
+    let mouse = NSPoint(x: 1400, y: 500)
+    let resolved = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: nil,
+      mouse: mouse,
+      clientWindows: [typora]
+    )
+    XCTAssertTrue(secondary.contains(resolved.rect.origin))
+    XCTAssertGreaterThanOrEqual(resolved.rect.height, 1)
+    XCTAssertEqual(resolved.rect.origin.x, mouse.x, accuracy: 0.1)
+    XCTAssertEqual(resolved.rect.origin.y, mouse.y, accuracy: 0.1)
+    XCTAssertNil(resolved.lastValid)
+
+    // The pointer is on the primary display. The window being typed in is not.
+    let away = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: nil,
+      mouse: NSPoint(x: 100, y: 100),
+      clientWindows: [typora]
+    )
+    XCTAssertTrue(secondary.contains(away.rect.origin), "\(away.rect)")
+    XCTAssertFalse(primary.contains(away.rect.origin))
+  }
+
+  func testValidCaretIsKeptAndReusedWhenTheNextRectIsZero() {
+    let caret = NSRect(x: 1100, y: 420, width: 1, height: 18)
+    let screens = [primary, secondary]
+    let first = ParetlyCaretRect.resolve(
+      client: caret,
+      screens: screens,
+      lastValid: nil,
+      mouse: .zero,
+      clientWindows: [typora]
+    )
+    XCTAssertEqual(first.rect.origin.x, 1100, accuracy: 0.1)
+    XCTAssertEqual(first.rect.origin.y, 420, accuracy: 0.1)
+    XCTAssertEqual(first.rect.width, 1, accuracy: 0.1)
+    XCTAssertEqual(first.lastValid?.origin.x ?? -1, 1100, accuracy: 0.1)
+
+    let again = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: first.lastValid,
+      mouse: NSPoint(x: 1300, y: 200),
+      clientWindows: [typora]
+    )
+    XCTAssertEqual(again.rect.origin.x, 1100, accuracy: 0.1)
+    XCTAssertEqual(again.rect.origin.y, 420, accuracy: 0.1)
+
+    let otherScreen = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: first.lastValid,
+      mouse: NSPoint(x: 200, y: 200),
+      clientWindows: [NSRect(x: 40, y: 40, width: 600, height: 400)]
+    )
+    XCTAssertTrue(primary.contains(otherScreen.rect.origin))
+    XCTAssertEqual(otherScreen.rect.origin.x, 200, accuracy: 0.1)
+    XCTAssertNotEqual(otherScreen.rect.origin.x, 1100, accuracy: 0.1)
+  }
+
+  func testZeroCaretStillShowsThePanelOnAScreen() {
+    let panel = SquirrelPanel(position: .zero)
+    defer { panel.orderOut(nil) }
+    panel.adoptClientRect(.zero)
+    panel.update(
+      preedit: "ni",
+      selRange: NSRange(location: 0, length: 2),
+      caretPos: 2,
+      candidates: ["你"],
+      comments: [""],
+      labels: ["1"],
+      highlighted: 0,
+      page: 0,
+      lastPage: true,
+      update: true
+    )
+    XCTAssertTrue(panel.isVisible)
+    XCTAssertNil(panel.parent)
+    XCTAssertFalse(panel.hidesOnDeactivate)
+    XCTAssertFalse(panel.isFloatingPanel)
+    XCTAssertTrue(panel.collectionBehavior.contains(.canJoinAllSpaces))
+    XCTAssertTrue(panel.collectionBehavior.contains(.fullScreenAuxiliary))
+    XCTAssertFalse(panel.collectionBehavior.contains(.moveToActiveSpace))
+    XCTAssertGreaterThan(panel.frame.width, 8)
+    XCTAssertGreaterThan(panel.frame.height, 8)
+    XCTAssertTrue(panel.frame.origin.x.isFinite)
+    XCTAssertTrue(panel.frame.origin.y.isFinite)
+    if !NSScreen.screens.isEmpty {
+      XCTAssertTrue(NSScreen.screens.contains { $0.frame.intersects(panel.frame) })
+    }
+  }
+
+  func testClosingSettingsReleasesTheCandidateAnchor() {
+    let settings = NSWindow(
+      contentRect: NSRect(x: 200, y: 200, width: 420, height: 280),
+      styleMask: [.titled, .closable],
+      backing: .buffered,
+      defer: false
+    )
+    let panel = SquirrelPanel(position: NSRect(x: 80, y: 80, width: 40, height: 20))
+    defer {
+      panel.orderOut(nil)
+      settings.orderOut(nil)
+    }
+    panel.anchorAbove(settings)
+    XCTAssertIdentical(panel.parent, settings)
+    panel.detachFromSettings()
+    XCTAssertNil(panel.parent)
+    XCTAssertFalse(settings.childWindows?.contains { $0 === panel } ?? false)
+    XCTAssertFalse(panel.isVisible)
+    XCTAssertFalse(panel.hidesOnDeactivate)
+    XCTAssertFalse(panel.isFloatingPanel)
+    XCTAssertEqual(panel.level.rawValue, Int(CGShieldingWindowLevel()))
+
+    panel.adoptClientRect(NSRect(x: 240, y: 320, width: 1, height: 16))
+    panel.update(
+      preedit: "hao",
+      selRange: NSRange(location: 0, length: 3),
+      caretPos: 3,
+      candidates: ["好"],
+      comments: [""],
+      labels: ["1"],
+      highlighted: 0,
+      page: 0,
+      lastPage: true,
+      update: true
+    )
+    XCTAssertTrue(panel.isVisible)
+    XCTAssertNil(panel.parent)
+    panel.detachFromSettings()
+    XCTAssertTrue(panel.isVisible, "an external panel is not parented to Settings")
+  }
+}
+
+final class ParetlyAboutWindowTests: XCTestCase {
+  private let known = ParetlyAbout.identity(
+    name: "Paretly",
+    shortVersion: "0.1.0-beta.53",
+    build: "53",
+    commit: "0a2f29a"
+  )
+
+  override func tearDown() {
+    ParetlyAboutController.shared.window?.close()
+    super.tearDown()
+  }
+
+  func testSettingsMenuAboutOpensARetainedWindowWithTheVersion() throws {
+    let menu = ParetlyMainMenu.make()
+    let app = try XCTUnwrap(menu.items[0].submenu)
+    let item = try XCTUnwrap(app.items.first { $0.title == "About Paretly" })
+    let action = try XCTUnwrap(item.action)
+    let target = try XCTUnwrap(item.target as AnyObject?)
+    XCTAssertEqual(action, #selector(ParetlyMenuActions.showAbout(_:)))
+    XCTAssertIdentical(target, ParetlyMenuActions.shared)
+    XCTAssertTrue(target.responds(to: action))
+
+    ParetlyAboutController.shared.identityForNextPresentation = known
+    _ = target.perform(action, with: item)
+
+    assertAboutIsShowing()
+  }
+
+  func testInputMenuAboutUsesTheSameActionAndStaysOpenUntilClosed() throws {
+    let probe = InputMenuProbe()
+    let menu = ParetlyInputMenuItems.menu(target: probe) { action in
+      if action == .openAbout {
+        return #selector(InputMenuProbe.openAbout)
+      }
+      return #selector(InputMenuProbe.unused(_:))
+    }
+    let item = try XCTUnwrap(menu.items.first { $0.action == #selector(InputMenuProbe.openAbout) })
+    let action = try XCTUnwrap(item.action)
+    let target = try XCTUnwrap(item.target as AnyObject?)
+    XCTAssertIdentical(target, probe)
+    XCTAssertEqual(action, #selector(InputMenuProbe.openAbout))
+    XCTAssertTrue(target.responds(to: action))
+    XCTAssertTrue(menu.items.filter { !$0.isSeparatorItem }.allSatisfy { $0.target != nil })
+
+    ParetlyAboutController.shared.identityForNextPresentation = known
+    _ = target.perform(action)
+    let window = assertAboutIsShowing()
+
+    RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+    XCTAssertTrue(window.isVisible)
+
+    window.close()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+    XCTAssertFalse(window.isVisible)
+    XCTAssertIdentical(ParetlyAboutController.shared.window, window)
+  }
+
+  @discardableResult
+  private func assertAboutIsShowing() -> NSWindow {
+    let window = ParetlyAboutController.shared.window
+    XCTAssertNotNil(window)
+    let shown = window!
+    XCTAssertFalse(shown.isReleasedWhenClosed)
+    XCTAssertIdentical(ParetlyAboutController.shared.window, shown)
+    if !shown.isVisible {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+    }
+    XCTAssertTrue(shown.isVisible)
+    shown.contentView?.layoutSubtreeIfNeeded()
+    let bounds = shown.contentView?.bounds ?? .zero
+    XCTAssertGreaterThan(bounds.width, 100)
+    XCTAssertGreaterThan(bounds.height, 100)
+    let text = renderedText(shown.contentView) + "\n" + (shown.accessibilityLabel() ?? "")
+    XCTAssertTrue(text.contains("0.1.0-beta.53"), text)
+    XCTAssertTrue(text.contains("Paretly"), text)
+    return shown
+  }
+
+  private func renderedText(_ view: NSView?) -> String {
+    guard let view else { return "" }
+    var parts: [String] = []
+    var seen: Set<ObjectIdentifier> = []
+    func visit(_ object: NSObject) {
+      let id = ObjectIdentifier(object)
+      guard seen.insert(id).inserted else { return }
+      if let label = object.accessibilityLabel(), !label.isEmpty {
+        parts.append(label)
+      }
+      if let value = object.accessibilityValue() as? String, !value.isEmpty {
+        parts.append(value)
+      }
+      if let field = object as? NSTextField {
+        parts.append(field.stringValue)
+      }
+      if let textView = object as? NSTextView {
+        parts.append(textView.string)
+      }
+      if let view = object as? NSView {
+        for subview in view.subviews {
+          visit(subview)
+        }
+      }
+      if let children = object.accessibilityChildren() as? [NSObject] {
+        for child in children {
+          visit(child)
+        }
+      }
+    }
+    visit(view)
+    return parts.joined(separator: "\n")
+  }
+}
+
+private final class InputMenuProbe: NSObject {
+  @objc func openAbout() {
+    ParetlyAboutController.shared.present()
+  }
+
+  @objc func unused(_ sender: Any?) {}
 }
