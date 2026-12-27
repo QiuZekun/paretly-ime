@@ -292,7 +292,7 @@ enum ParetlyAlertCopy {
   static let skipButton = "Skip This Version"
   static let okButton = "OK"
 
-  /// Primary (install in place), secondary (Escape), then the version to skip.
+  /// Primary (download and open in Installer), secondary (Escape), then the version to skip.
   static func offerButtonTitleKeys() -> [String] {
     [updateButton, laterButton, skipButton]
   }

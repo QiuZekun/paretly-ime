@@ -262,13 +262,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「一键更新」会把 Paretly-unsigned.pkg 下载到「下载」文件夹，在访达里显示，并用「安装器」打开。需要你自己完成安装。如果系统拦截，请在安装包上右键选择「打开」，或到系统设置 > 隐私与安全性点「仍要打开」。"
+            "value" : "「下载更新」会把 Paretly-unsigned.pkg 下载到「下载」文件夹，在访达里显示，并用「安装器」打开。需要你自己完成安装。如果系统拦截，请在安装包上右键选择「打开」，或到系统设置 > 隐私与安全性点「仍要打开」。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「一鍵更新」會把 Paretly-unsigned.pkg 下載到「下載項目」檔案夾，在 Finder 裡顯示，並用「安裝程式」打開。需要你自己完成安裝。如果系統攔截，請在安裝包上按右鍵選擇「打開」，或到系統設定 > 隱私權與安全性點「仍要打開」。"
+            "value" : "「下載更新」會把 Paretly-unsigned.pkg 下載到「下載項目」檔案夾，在 Finder 裡顯示，並用「安裝程式」打開。需要你自己完成安裝。如果系統攔截，請在安裝包上按右鍵選擇「打開」，或到系統設定 > 隱私權與安全性點「仍要打開」。"
           }
         }
       }
@@ -279,13 +279,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一键更新"
+            "value" : "下载更新"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一鍵更新"
+            "value" : "下載更新"
           }
         }
       }
@@ -1958,13 +1958,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「一键更新」会下载安装包并用「安装器」打开，由你自己完成安装。"
+            "value" : "「下载更新」会下载安装包并用「安装器」打开，由你自己完成安装。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「一鍵更新」會下載安裝包並用「安裝程式」打開，由你自己完成安裝。"
+            "value" : "「下載更新」會下載安裝包並用「安裝程式」打開，由你自己完成安裝。"
           }
         }
       }
