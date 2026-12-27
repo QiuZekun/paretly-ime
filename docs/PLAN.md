@@ -24,10 +24,10 @@
 ### 任务拆解
 
 #### M1.1 文案与文档对齐（1 个小 PR）
-- [ ] **对齐更新主按钮文案**：
-  - 将 [resources/Localizable.xcstrings](../resources/Localizable.xcstrings) 中 `"Update Now"` 对应中文从「一键更新 / 一鍵更新」调整为准确反映当前手动安装流程的文案（如「下载更新 / 下載更新」），英文评估保持 `"Download Update"` 或 `"Update Now"`。
+- [x] **对齐更新主按钮文案**：
+  - 将 [resources/Localizable.xcstrings](../resources/Localizable.xcstrings) 中 `"Update Now"` 对应中文从「一键更新 / 一鍵更新」调整为准确反映当前手动安装流程的「下载更新 / 下載更新」，并同步修正关联说明文案。
   - 同步更新 [sources/ParetlyInterface.swift](../sources/ParetlyInterface.swift) 与 [tests/ParetlyInterfaceTests.swift](../tests/ParetlyInterfaceTests.swift) 中对应的文案断言，确保 CI 单测通过。
-- [ ] **同步更新 README.md 与 CHANGELOG.md**：
+- [x] **同步更新 README.md 与 CHANGELOG.md**：
   - 修正 [README.md](../README.md) 中仍描述「重新部署 + 应用」两按钮与「管理员密码原地安装」的过时段落，对齐为单一「应用并部署」按钮与「下载并校验后在 Finder/Installer 中手动安装」。
   - 整理 [CHANGELOG.md](../CHANGELOG.md) 中 `Unreleased` 与 `v0.1.0` 条目，汇总 beta.1 → beta.58 期间的关键交付作为正式 `v0.1.0` 发布说明。
 - [ ] **补齐产品截图**：

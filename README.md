@@ -72,19 +72,19 @@ xattr -dr com.apple.quarantine ~/Downloads/Paretly-unsigned.pkg
 
 菜单栏点 Paretly 的输入法图标，选 **设置…**。英文界面这一项是 **Settings…**，繁体中文是 **設定…**。启动台里的 **Paretly** 打开同一个窗口。窗口大小固定，不能缩放，绿色全屏按钮是停用的。放不下的内容在窗口里滚动。窗口会记住位置。Command-W 或 Esc 关闭窗口。焦点在顶部试用框里时，Esc 先结束这次输入。
 
-窗口是一页。顶部是图标、试用框（占位「打字试试看效果~」，在这里打字会弹出真正的候选窗）、状态、**重新部署**、**应用**。下面是同一张分组表单：
+窗口是一页。顶部是图标、试用框（占位「打字试试看效果~」，在这里打字会弹出真正的候选窗）、状态、**应用并部署**。下面是同一张分组表单：
 
-1. **外观**：一个浅色/深色分段控件。它决定候选窗预览和配色卡片用哪一套外观，点卡片写入的也是这个外观的配色。
+1. **外观**：全宽浅色/深色切换控件。它决定候选窗预览和配色卡片用哪一套外观，点卡片写入的也是这个外观的配色。
 2. **配色**：只读。一枚小色块加上名称，例如浅色：简约白、深色：简约黑。
 3. **全部配色**和候选窗实时预览并排，两边一样高。卡片在一侧，多了就在这一列里滚动；预览在另一侧，竖直居中。点卡片写入当前外观的配色。选中的卡片有勾和强调色边框。
 4. **候选窗**：横排或竖排、候选字号、序号字号、圆角，排在上面那一行的下面。
-5. **软件更新**：自动检查更新、**接收测试版（Beta）**、**检查更新…**。接收测试版的说明在鼠标悬停时出现。有新版本时，对话框里的 **一键更新** 会要求管理员密码并原地安装；失败则打开安装器。
+5. **软件更新**：自动检查更新、**接收测试版（Beta）**、**检查更新…**。接收测试版的说明在鼠标悬停时出现。有新版本时，对话框里的 **下载更新** 会下载安装包并校验后在访达显示、用「安装器」打开，由你手动完成安装。
 
-**重新部署** 不改这些选择，只重新部署。**应用** 写入并重新部署。
+**应用并部署** 在有改动时写入配置并重新部署；没有改动时直接重新部署，让手动编辑过的 Rime 文件生效。
 
 可以给浅色和深色各选一套配色。配色卡片来自随包 `paretly.yaml` 的 `preset_color_schemes`，再叠上 `~/Library/Rime/paretly.yaml` 里的同名覆盖。点卡片会填入外观控件当前选中的那一套。
 
-**应用** 只把这次改过的键写进 `~/Library/Rime/paretly.custom.yaml` 的 `patch:`，文件里原有的其它补丁会保留。这个文件如果已经存在，第一次覆盖前会复制成 `paretly.custom.yaml.bak`。写完后 Paretly 在进程内重新部署。
+**应用并部署** 只把这次改过的键写进 `~/Library/Rime/paretly.custom.yaml` 的 `patch:`，文件里原有的其它补丁会保留。这个文件如果已经存在，第一次覆盖前会复制成 `paretly.custom.yaml.bak`。写完后 Paretly 在进程内重新部署。
 
 深色默认是「简约黑」（`clean_black`）。浅色默认仍是 `native`。
 
@@ -102,7 +102,7 @@ xattr -dr com.apple.quarantine ~/Downloads/Paretly-unsigned.pkg
 
 Paretly 自己的前端设置写在：
 
-- `~/Library/Rime/paretly.custom.yaml`（设置窗口点「应用」之后写在这里）
+- `~/Library/Rime/paretly.custom.yaml`（设置窗口点「应用并部署」之后写在这里）
 - `~/Library/Rime/paretly.yaml`（可选，用来覆盖随包的 `preset_color_schemes` 等同名键）
 
 ## 卸载
@@ -168,11 +168,11 @@ python3 resources/icons/generate.py
 
 ### 启动台
 
-输入法在 `/Library/Input Methods`，启动台不会列出它。`Info.plist` 里 `LSUIElement` 为真，进程从启动起就是代理应用，平时 Dock 里没有图标。打开设置或关于时，用 `TransformProcessType` 把这一个进程转成前台应用，Dock 里只有一个图标；窗口关掉后转回代理应用，图标消失。不要再调用 `setActivationPolicy(.regular)`：代理进程上这么做会留下原来的图标，再加一个。
+输入法在 `/Library/Input Methods`，启动台不会列出它。`Info.plist` 里 `LSUIElement` 为真，进程从启动起就是代理应用，平时 Dock 里没有图标。打开设置或关于时，进程通过 `TransformProcessType` 转成前台应用并挂载设置菜单栏（`⌘Q` 只关闭设置窗口，不退出输入法），Dock 里只有一个图标；窗口关掉后转回代理应用，图标消失。
 
 `make` 编译 `launcher/main.swift`，放进 `Paretly.app/Contents/Resources/ParetlyLauncher.tar`。`scripts/postinstall` 再解到 `/Applications/Paretly.app`，并对输入法和启动器执行 `lsregister -f`。安装包是原地替换，Launch Services 会一直用旧的 `LSUIElement` 记录，除非强制刷新。记录和磁盘上的 plist 不一致时，一打开设置就会出现两个 Dock 图标。
 
-启动器自己的 `LSUIElement` 为真，Dock 不会给它图标，成功时也不去改激活策略（那一步会卡住，而且收不回已经画上的图标）。输入法已在运行时，启动器直接投递 `ParetlyShowSettingsNotification` 然后退出，不再启动第二个 Paretly 进程。没有输入法在跑时，它在后台拉起那一个进程并马上退出，不用 `NSWorkspace` 或 `open`。macOS 13 到 15 的启动台不列出代理应用；设置从输入法菜单打开，应用文件仍在 `/Applications/Paretly.app`。设置窗口里的「重新部署」调用原来的 `deploy()`。
+启动器自己的 `LSUIElement` 为真，Dock 不会给它图标，成功时也不去改激活策略（那一步会卡住，而且收不回已经画上的图标）。输入法已在运行时，启动器直接投递 `ParetlyShowSettingsNotification` 然后退出，不再启动第二个 Paretly 进程。没有输入法在跑时，它在后台拉起那一个进程并马上退出，不用 `NSWorkspace` 或 `open`。macOS 13 到 15 的启动台不列出代理应用；设置从输入法菜单打开，应用文件仍在 `/Applications/Paretly.app`。设置窗口里的「应用并部署」会按需写入变更后调用原有的 `deploy()`。
 
 不用指向输入法的替身。替身的目标不在启动台扫描的目录里。安装包里也不把第二个 `.app` 嵌进输入法目录，避免 `pkgbuild` 把它当成另一个可重定位的 bundle。
 
@@ -192,7 +192,7 @@ pull request 上的构建不发布，营销版本保持工程里的 `0.1.0`，`C
 
 输入法菜单和设置窗口（启动台里的 Paretly 打开的就是这个窗口）都有 **检查更新…**。Paretly 读取 GitHub Releases 里 `QiuZekun/paretly-ime` 的最新正式版本（跳过草稿和预发布），用标签 `vX.Y.Z` 和本机的 `CFBundleShortVersionString` 比较。
 
-有新版本时弹出说明，可以选择 **一键更新**、**以后再说** 或 **跳过此版本**。下载写到 `~/Downloads/Paretly-unsigned.pkg`，核对文件大小和 SHA-256，然后弹出系统密码框，用管理员权限原地安装，并重新打开输入法。如果这一步失败，就改用安装器打开安装包。安装包没有签名。如果系统拦截，在安装包上右键选择「打开」，或到隐私与安全性里点「仍要打开」。
+有新版本时弹出说明，可以选择 **下载更新**、**以后再说** 或 **跳过此版本**。下载写到 `~/Downloads/Paretly-unsigned.pkg`，核对文件大小和 SHA-256、清除隔离属性后，在访达里高亮该安装包并用系统「安装器」打开，由你手动完成原地安装。安装包没有签名，如果系统拦截，在安装包上右键选择「打开」，或到隐私与安全性里点「仍要打开」。
 
 设置里的 **接收测试版（Beta）** 默认关闭。`main` 上打出来的测试版构建默认打开。打开之后，检查更新会把预发布算进去，先比版本号，再比构建号。同一个 `0.1.0` 上，构建号更大的测试版比已发布的稳定版新；`0.2.0` 仍然比任何 `0.1.0-beta.N` 新。
 
@@ -287,19 +287,19 @@ The mode ids are `com.qiuzekun.inputmethod.Paretly.Hans` and `com.qiuzekun.input
 
 From the input menu, choose **Settings…**. Simplified Chinese shows **设置…**. Traditional Chinese shows **設定…**. The **Paretly** app in Launchpad opens the same window. The window has a fixed size: it does not resize, and the green zoom button is disabled. Content that does not fit scrolls inside the window. The window remembers its position. Command-W or Esc closes it. While the try-typing field is focused, Esc ends that edit first.
 
-The window is one page. The top bar is the icon, a try-typing field (placeholder “打字试试看效果~”; typing there shows the real candidate window), status, **Deploy**, and **Apply**. Below that is one grouped form:
+The window is one page. The top bar is the icon, a try-typing field (placeholder “Type to try it~” / “打字试试看效果~”; typing there shows the real candidate window), status, and **Apply & Deploy**. Below that is one grouped form:
 
-1. **Appearance**: one Light / Dark segmented control. It chooses the appearance used by the candidate preview and the scheme cards, and a card fills that appearance's scheme.
+1. **Appearance**: a full-width Light / Dark switch. It chooses the appearance used by the candidate preview and the scheme cards, and a card fills that appearance's scheme.
 2. **Color Schemes**: read only. A small swatch and the scheme name for each appearance, for example Light: Clean White and Dark: Clean Black.
 3. **All Schemes** and the live candidate preview sit side by side at the same height. Cards are on one side and scroll when they overflow; the preview is on the other, vertically centered. A card fills the appearance selected above. The selected card shows a checkmark and an accent border.
 4. **Candidate Window**: horizontal or vertical candidates, candidate size, label size, and corner radius, under that row.
-5. **Software Update**: automatic checks, **Receive beta updates** (接收测试版（Beta）), and **Check for Updates…**. The beta switch explains itself in a hover tooltip. When a newer release exists, **Update Now** in that dialog asks for an administrator password and installs in place; if that fails, the package opens in Installer.
+5. **Software Update**: automatic checks, **Receive beta updates** (接收测试版（Beta）), and **Check for Updates…**. The beta switch explains itself in a hover tooltip. When a newer release exists, **Update Now** downloads the package, verifies it, reveals it in Finder, and opens it in Installer for you to install.
 
-**Deploy** reloads Rime without changing these choices. **Apply** writes them and redeploys.
+**Apply & Deploy** writes your edits and redeploys Rime; when nothing changed in this window, it still redeploys so hand-edited Rime files are picked up.
 
 Pick a light scheme and a dark scheme. Cards come from `preset_color_schemes` in the bundled `paretly.yaml`, with the same keys from `~/Library/Rime/paretly.yaml` overlaid. A card fills the appearance selected by the Light / Dark control.
 
-**Apply** writes only the keys you changed into `~/Library/Rime/paretly.custom.yaml` under `patch:`. Other patches in that file stay. The first time Apply overwrites an existing file, it is copied to `paretly.custom.yaml.bak`. Paretly then redeploys in-process.
+**Apply & Deploy** writes only the keys you changed into `~/Library/Rime/paretly.custom.yaml` under `patch:`. Other patches in that file stay. The first time Apply overwrites an existing file, it is copied to `paretly.custom.yaml.bak`. Paretly then redeploys in-process.
 
 Dark mode defaults to **简约黑 / Clean Black** (`clean_black`). Light mode stays on `native`.
 
@@ -317,7 +317,7 @@ User data lives in `~/Library/Rime`, the directory shared by Rime front ends.
 
 Paretly's own frontend files are:
 
-- `~/Library/Rime/paretly.custom.yaml`, written when you choose Apply in settings
+- `~/Library/Rime/paretly.custom.yaml`, written when you choose Apply & Deploy in settings
 - `~/Library/Rime/paretly.yaml`, optional overrides such as `preset_color_schemes`
 
 ### Uninstall
@@ -375,11 +375,11 @@ The script uses only the Python 3 standard library. It rewrites:
 
 ### Launchpad
 
-The input method lives in `/Library/Input Methods`, so Launchpad does not list it. `LSUIElement` is true, so the process is an agent from the start and has no Dock icon while it is idle. Opening Settings or About calls `TransformProcessType` and turns that one process into a foreground app, which is one Dock icon. Closing the windows turns it back into an agent and the icon goes away. `setActivationPolicy(.regular)` is not used: on an agent process the Dock keeps the agent tile and adds a second one.
+The input method lives in `/Library/Input Methods`, so Launchpad does not list it. `LSUIElement` is true, so the process is an agent from the start and has no Dock icon while it is idle. Opening Settings or About transforms that one process into a foreground app and installs the Settings menu bar (`⌘Q` closes Settings without quitting the input method), which shows a single Dock icon. Closing the last window turns it back into an agent and the icon goes away.
 
 `make` compiles `launcher/main.swift` into `Paretly.app/Contents/Resources/ParetlyLauncher.tar`. `scripts/postinstall` unpacks that to `/Applications/Paretly.app` and runs `lsregister -f` on both bundles. An in-place package does not refresh Launch Services by itself. A cached `LSUIElement` value that does not match the plist on disk is what draws two Dock icons when Settings opens.
 
-The launcher is an agent too (`LSUIElement`), so it never takes a Dock tile, and the success path does not call `setActivationPolicy` (that call blocks on the Dock and does not remove a tile Launch Services already created). When the input method is already running, the launcher posts `ParetlyShowSettingsNotification` and exits. It does not start a second Paretly process. When nothing is running, it detaches one server and exits, without `NSWorkspace` or `open`. Launchpad on macOS 13–15 hides agent apps. Settings is in the input menu, and the bundle stays at `/Applications/Paretly.app`. **Deploy** in the settings window calls the existing `deploy()`.
+The launcher is an agent too (`LSUIElement`), so it never takes a Dock tile, and the success path does not call `setActivationPolicy` (that call blocks on the Dock and does not remove a tile Launch Services already created). When the input method is already running, the launcher posts `ParetlyShowSettingsNotification` and exits. It does not start a second Paretly process. When nothing is running, it detaches one server and exits, without `NSWorkspace` or `open`. Launchpad on macOS 13–15 hides agent apps. Settings is in the input menu, and the bundle stays at `/Applications/Paretly.app`. **Apply & Deploy** in the settings window writes edits if needed and calls the existing `deploy()`.
 
 An alias to the input method would not show up in Launchpad: the target is outside the folders Launchpad scans. The package also does not nest a second `.app` inside the input method, because `pkgbuild` would treat that as another relocatable bundle.
 
@@ -399,7 +399,7 @@ A push to `main`, after the package build succeeds, also publishes a **prereleas
 
 The input menu and the settings window (the Paretly app in Launchpad opens that window) both have **Check for Updates…**. Paretly reads the latest stable GitHub Release of `QiuZekun/paretly-ime` (drafts and prereleases are skipped) and compares the `vX.Y.Z` tag with `CFBundleShortVersionString`.
 
-A newer release shows its notes and three buttons: **Update Now** (一键更新), **Later**, and **Skip this version**. The package is saved to `~/Downloads/Paretly-unsigned.pkg`. Paretly checks the file size and the SHA-256 digest, then asks for an administrator password and installs in place with `installer`. The package scripts stop Paretly, register the new copy, and open the input method again. If that fails, the package opens in Installer. The package is unsigned. The dialog explains Gatekeeper: right-click the package and choose Open, or choose Open Anyway in System Settings > Privacy & Security. If you are already up to date, it says so. When the repo has no published release, or GitHub returns 404 for the latest release, a manual check says you're up to date and that no newer version has been published yet (with the current version). That is not an error. Only a network or HTTP failure is reported, and the alert includes the reason. The input menu and the Settings button both run this check, and the alert is brought forward. An automatic check runs at most once a day on launch. The Settings switch for automatic checks defaults to on. Sparkle is not used for this: an unsigned package cannot go through Sparkle's EdDSA install path.
+A newer release shows its notes and three buttons: **Update Now** (下载更新), **Later**, and **Skip This Version**. The package is saved to `~/Downloads/Paretly-unsigned.pkg`. Paretly checks the file size and the SHA-256 digest, clears the quarantine attribute, reveals the package in Finder, and opens it in Installer for you to install in place. The package scripts stop Paretly, keep the existing input source selectable, and open the input method again. The package is unsigned. The dialog explains Gatekeeper: right-click the package and choose Open, or choose Open Anyway in System Settings > Privacy & Security. If you are already up to date, it says so. When the repo has no published release, or GitHub returns 404 for the latest release, a manual check says you're up to date and that no newer version has been published yet (with the current version). That is not an error. Only a network or HTTP failure is reported, and the alert includes the reason. The input menu and the Settings button both run this check, and the alert is brought forward. An automatic check runs at most once a day on launch. The Settings switch for automatic checks defaults to on. Sparkle is not used for this: an unsigned package cannot go through Sparkle's EdDSA install path.
 
 **Receive beta updates** (接收测试版（Beta）) defaults to off. A build produced from `main` defaults to on. When it is on, the check includes prereleases and compares the semver core, then the build number. On the same `0.1.0`, a beta with a higher build number is newer than the stable release; `0.2.0` is still newer than any `0.1.0-beta.N`.
 
