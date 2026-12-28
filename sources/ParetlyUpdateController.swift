@@ -60,24 +60,49 @@ struct ParetlyUpdatePreferences {
   }
 }
 
+private final class ParetlyUpdateProgressPanel: NSPanel {
+  var onCancel: (() -> Void)?
+
+  override func cancelOperation(_ sender: Any?) {
+    onCancel?()
+  }
+}
+
 final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
   static let shared = ParetlyUpdatePresenter()
 
+  private let verificationQueue = DispatchQueue(
+    label: "com.qiuzekun.inputmethod.Paretly.update-verify",
+    qos: .userInitiated
+  )
+  private let stateLock = NSLock()
+  private var activeDownloadID: UUID?
+
+  private var checkInFlight = false
+  private var manualCheckRequested = false
+  private var presentingAlert = false
   private var session: URLSession?
+  private var downloadTask: URLSessionDownloadTask?
+  private var checksumSession: URLSession?
+  private var checksumTask: URLSessionDataTask?
+  private var verifyingDownload = false
   private var expectedAsset: ParetlyReleaseAsset?
   private var checksumAsset: ParetlyReleaseAsset?
+  private var expectedVersion: String?
   private var finishedDownload = false
-  private var progressPanel: NSPanel?
-
-  /// True while the download panel is on screen. Modal alerts cover this
-  /// themselves for the length of `runModal`.
-  var hasVisibleUI: Bool {
-    progressPanel != nil
-  }
+  private var progressPanel: ParetlyUpdateProgressPanel?
   private var progressIndicator: NSProgressIndicator?
   private var progressLabel: NSTextField?
 
+  /// True while the download panel or an update modal alert is on screen.
+  var hasVisibleUI: Bool {
+    progressPanel != nil || presentingAlert
+  }
+
   func checkAutomaticallyIfDue() {
+    guard !checkInFlight, !presentingAlert, session == nil, !verifyingDownload else {
+      return
+    }
     let preferences = ParetlyUpdatePreferences.shared
     guard ParetlyReleaseCatalog.automaticCheckIsDue(
       automatic: preferences.automatic,
@@ -90,8 +115,76 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
   }
 
   func checkManually() {
+    if session != nil || verifyingDownload {
+      if let panel = progressPanel {
+        ParetlyWindowActivation.show(panel)
+      } else {
+        activateForAlert()
+      }
+      return
+    }
+    if presentingAlert {
+      activateForAlert()
+      return
+    }
     activateForAlert()
+    if checkInFlight {
+      manualCheckRequested = true
+      return
+    }
     fetchReleases(manual: true)
+  }
+
+  @objc private func cancelDownloadAction(_ sender: Any?) {
+    cancelDownload()
+  }
+
+  func cancelDownload() {
+    clearDownloadToken()
+    resetDownloadState()
+    closeProgress()
+    restoreIfIdle()
+  }
+
+  private func beginDownloadToken() -> UUID {
+    let id = UUID()
+    stateLock.lock()
+    activeDownloadID = id
+    stateLock.unlock()
+    return id
+  }
+
+  private func clearDownloadToken() {
+    stateLock.lock()
+    activeDownloadID = nil
+    stateLock.unlock()
+  }
+
+  private func currentDownloadToken() -> UUID? {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return activeDownloadID
+  }
+
+  private func isCurrentDownload(_ id: UUID) -> Bool {
+    currentDownloadToken() == id
+  }
+
+  private func resetDownloadState() {
+    clearDownloadToken()
+    finishedDownload = false
+    verifyingDownload = false
+    expectedAsset = nil
+    checksumAsset = nil
+    expectedVersion = nil
+    downloadTask?.cancel()
+    downloadTask = nil
+    checksumTask?.cancel()
+    checksumTask = nil
+    checksumSession?.invalidateAndCancel()
+    checksumSession = nil
+    session?.invalidateAndCancel()
+    session = nil
   }
 
   private func currentVersion() -> ParetlyVersion? {
@@ -105,50 +198,67 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
   }
 
   private func fetchReleases(manual: Bool) {
+    checkInFlight = true
+    if manual {
+      manualCheckRequested = true
+    }
     var request = URLRequest(url: ParetlyRelease.releasesURL)
     request.setValue("Paretly", forHTTPHeaderField: "User-Agent")
     request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
     request.timeoutInterval = 30
-    let task = URLSession.shared.dataTask(with: request) { data, response, error in
+    let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
       let status = (response as? HTTPURLResponse)?.statusCode
       DispatchQueue.main.async {
-        self.handleList(data: data, status: status, error: error, manual: manual)
+        self?.handleList(data: data, status: status, error: error, manual: manual)
       }
     }
     task.resume()
   }
 
   private func handleList(data: Data?, status: Int?, error: Error?, manual: Bool) {
+    let isManual = manual || manualCheckRequested
+    checkInFlight = false
+    manualCheckRequested = false
+    if session != nil || verifyingDownload || presentingAlert {
+      restoreIfIdle()
+      return
+    }
+    let includeBetas = ParetlyUpdatePreferences.shared.includeBetas
     let fetch = ParetlyReleaseCatalog.interpret(
       statusCode: status,
       data: data,
       transportError: error?.localizedDescription,
-      includeBetas: ParetlyUpdatePreferences.shared.includeBetas
+      includeBetas: includeBetas
     )
     let outcome = ParetlyReleaseCatalog.outcome(
       fetch: fetch,
       current: currentVersion(),
       skipped: ParetlyUpdatePreferences.shared.skippedVersion.flatMap(ParetlyVersion.parse),
-      manual: manual
+      manual: isManual,
+      includeBetas: includeBetas
     )
     switch outcome {
     case .failed(let failure):
-      if manual {
+      if isManual {
         inform(
           title: NSLocalizedString("Could not check for updates.", comment: "Update"),
           detail: failureDetail(failure)
         )
+      } else {
+        restoreIfIdle()
       }
     case .missingVersion:
-      if manual {
+      if isManual {
         inform(
           title: NSLocalizedString("Could not check for updates.", comment: "Update"),
           detail: NSLocalizedString("This copy of Paretly has no version number.", comment: "Update")
         )
+      } else {
+        restoreIfIdle()
       }
     case .nothingPublished(let version):
       ParetlyUpdatePreferences.shared.lastCheck = Date()
-      if manual {
+      if isManual {
         inform(
           title: NSLocalizedString("You're up to date", comment: "Update"),
           detail: String(
@@ -157,15 +267,19 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
           ),
           informational: true
         )
+      } else {
+        restoreIfIdle()
       }
     case .upToDate(let version):
       ParetlyUpdatePreferences.shared.lastCheck = Date()
-      if manual {
+      if isManual {
         inform(
           title: NSLocalizedString("Paretly is up to date.", comment: "Update"),
           detail: String(format: NSLocalizedString("You have version %@.", comment: "Update"), version),
           informational: true
         )
+      } else {
+        restoreIfIdle()
       }
     case .offer(let release):
       ParetlyUpdatePreferences.shared.lastCheck = Date()
@@ -191,6 +305,32 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
       return String(format: NSLocalizedString("GitHub returned HTTP %d. %@", comment: "Update"), status, message)
     case .unreadable:
       return NSLocalizedString("GitHub returned a response Paretly could not read.", comment: "Update")
+    }
+  }
+
+  private func verificationFailure(for error: ParetlyDownloadVerificationError) -> UpdateFailure {
+    let title = NSLocalizedString("The download could not be verified.", comment: "Update")
+    switch error {
+    case .invalidExpectedSize, .sizeMismatch:
+      return UpdateFailure(
+        title: title,
+        detail: NSLocalizedString("The package size does not match the GitHub release.", comment: "Update")
+      )
+    case .missingChecksumAsset:
+      return UpdateFailure(
+        title: title,
+        detail: NSLocalizedString("This release has no SHA-256 checksum file.", comment: "Update")
+      )
+    case .checksumDownloadFailed:
+      return UpdateFailure(
+        title: title,
+        detail: NSLocalizedString("Paretly could not download the release checksum.", comment: "Update")
+      )
+    case .checksumMismatch:
+      return UpdateFailure(
+        title: title,
+        detail: NSLocalizedString("The package does not match the published SHA-256 checksum.", comment: "Update")
+      )
     }
   }
 
@@ -240,44 +380,88 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
   }
 
   private func download(_ release: ParetlyRelease) {
+    if session != nil || verifyingDownload {
+      if let panel = progressPanel {
+        ParetlyWindowActivation.show(panel)
+      }
+      restoreIfIdle()
+      return
+    }
+    if let metadataError = ParetlyDownloadVerification.validateMetadata(
+      installer: release.installer,
+      checksum: release.checksum
+    ) {
+      let failure = verificationFailure(for: metadataError)
+      inform(title: failure.title, detail: failure.detail)
+      return
+    }
+    _ = beginDownloadToken()
     expectedAsset = release.installer
     checksumAsset = release.checksum
+    expectedVersion = release.version.display
     finishedDownload = false
+    verifyingDownload = false
     showProgress(title: String(
       format: NSLocalizedString("Downloading Paretly %@…", comment: "Update"),
       release.version.display
     ))
     let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = 60
     let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
     self.session = session
     var request = URLRequest(url: release.installer.downloadURL)
     request.setValue("Paretly", forHTTPHeaderField: "User-Agent")
-    session.downloadTask(with: request).resume()
+    let task = session.downloadTask(with: request)
+    self.downloadTask = task
+    task.resume()
   }
 
   private func showProgress(title: String) {
-    let panel = NSPanel(
-      contentRect: NSRect(x: 0, y: 0, width: 360, height: 92),
+    ParetlyWindowActivation.promote()
+    let panel = ParetlyUpdateProgressPanel(
+      contentRect: NSRect(x: 0, y: 0, width: 380, height: 120),
       styleMask: [.titled],
       backing: .buffered,
       defer: false
     )
     panel.title = NSLocalizedString("Paretly", comment: "Menu title")
+    panel.isReleasedWhenClosed = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    panel.onCancel = { [weak self] in
+      self?.cancelDownload()
+    }
     let label = NSTextField(labelWithString: title)
-    label.frame = NSRect(x: 20, y: 52, width: 320, height: 20)
-    let indicator = NSProgressIndicator(frame: NSRect(x: 20, y: 24, width: 320, height: 16))
+    label.frame = NSRect(x: 20, y: 82, width: 340, height: 20)
+    label.lineBreakMode = .byTruncatingTail
+    let indicator = NSProgressIndicator(frame: NSRect(x: 20, y: 56, width: 340, height: 16))
     indicator.isIndeterminate = true
     indicator.startAnimation(nil)
+    let cancelButton = NSButton(
+      title: NSLocalizedString("Cancel", comment: "Update"),
+      target: self,
+      action: #selector(cancelDownloadAction(_:))
+    )
+    cancelButton.bezelStyle = .rounded
+    cancelButton.keyEquivalent = "\u{1b}"
+    cancelButton.sizeToFit()
+    let buttonWidth = max(84, cancelButton.frame.width + 12)
+    let buttonHeight = max(28, cancelButton.frame.height)
+    cancelButton.frame = NSRect(x: 360 - buttonWidth, y: 14, width: buttonWidth, height: buttonHeight)
     panel.contentView?.addSubview(label)
     panel.contentView?.addSubview(indicator)
+    panel.contentView?.addSubview(cancelButton)
     panel.center()
     panel.makeKeyAndOrderFront(nil)
+    ParetlyWindowActivation.activateIgnoringOtherApps()
     progressPanel = panel
     progressIndicator = indicator
     progressLabel = label
   }
 
   func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+    guard session === self.session else {
+      return
+    }
     let expected = expectedAsset?.byteCount ?? 0
     let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : Int64(expected)
     guard total > 0, let indicator = progressIndicator else {
@@ -288,114 +472,269 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
   }
 
   func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+    guard session === self.session else {
+      return
+    }
+    guard let token = currentDownloadToken() else {
+      resetDownloadState()
+      closeProgress()
+      restoreIfIdle()
+      return
+    }
+
     finishedDownload = true
     let asset = expectedAsset
     let checksum = checksumAsset
-    if let response = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
-      closeProgress()
-      session.finishTasksAndInvalidate()
-      self.session = nil
-      inform(
-        title: NSLocalizedString("Could not check for updates.", comment: "Update"),
-        detail: NSLocalizedString("Paretly could not reach GitHub. Check the network and try again.", comment: "Update")
-      )
-      return
-    }
-    closeProgress()
+    let version = expectedVersion
+
+    self.downloadTask = nil
     session.finishTasksAndInvalidate()
     self.session = nil
-    guard let asset else {
-      return
-    }
-    do {
-      let data = try Data(contentsOf: location)
-      if asset.byteCount > 0 && data.count != asset.byteCount {
-        inform(
-          title: NSLocalizedString("The download could not be verified.", comment: "Update"),
-          detail: NSLocalizedString("The package size does not match the GitHub release.", comment: "Update")
-        )
-        return
-      }
-      if let checksum {
-        try verifyChecksum(checksum, data: data)
-      }
-      let destination = try installDownload(data)
-      switch ParetlyManualUpdate.handoff() {
-      case .revealAndOpen:
-        clearQuarantine(destination)
-        NSWorkspace.shared.activateFileViewerSelecting([destination])
-        NSWorkspace.shared.open(destination)
+
+    guard ParetlyDownloadVerification.isHTTP2xx(downloadTask.response) else {
+      let status = (downloadTask.response as? HTTPURLResponse)?.statusCode
+      resetDownloadState()
+      closeProgress()
+      let detail: String
+      if let status {
+        detail = String(format: NSLocalizedString("GitHub returned HTTP %d.", comment: "Update"), status)
+      } else {
+        detail = NSLocalizedString("Paretly could not reach GitHub. Check the network and try again.", comment: "Update")
       }
       inform(
-        title: NSLocalizedString("The installer is open.", comment: "Update"),
-        detail: NSLocalizedString("The package is in your Downloads folder. Install it with Installer. If macOS blocks it, right-click the package and choose Open, or open System Settings > Privacy & Security and choose Open Anyway.", comment: "Update")
+        title: NSLocalizedString("Could not check for updates.", comment: "Update"),
+        detail: detail
       )
-    } catch let error as UpdateFailure {
-      inform(title: error.title, detail: error.detail)
+      return
+    }
+
+    guard let asset else {
+      resetDownloadState()
+      closeProgress()
+      let failure = verificationFailure(for: .invalidExpectedSize)
+      inform(title: failure.title, detail: failure.detail)
+      return
+    }
+
+    let stagedURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("paretly-staged-\(UUID().uuidString).pkg")
+    do {
+      try FileManager.default.copyItem(at: location, to: stagedURL)
     } catch {
+      try? FileManager.default.removeItem(at: stagedURL)
+      resetDownloadState()
+      closeProgress()
       inform(
         title: NSLocalizedString("The download could not be verified.", comment: "Update"),
         detail: error.localizedDescription
       )
+      return
     }
+
+    verifyingDownload = true
+    progressIndicator?.isIndeterminate = true
+    progressIndicator?.startAnimation(nil)
+
+    beginBackgroundVerification(
+      token: token,
+      stagedURL: stagedURL,
+      asset: asset,
+      checksum: checksum,
+      version: version
+    )
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    guard session === self.session else {
+      return
+    }
     if finishedDownload {
       return
     }
-    guard let error else {
+    resetDownloadState()
+    closeProgress()
+    if let urlError = error as? URLError, urlError.code == .cancelled {
+      restoreIfIdle()
       return
     }
-    closeProgress()
-    session.finishTasksAndInvalidate()
-    self.session = nil
+    let nsError = error as NSError?
+    if nsError?.domain == NSURLErrorDomain && nsError?.code == NSURLErrorCancelled {
+      restoreIfIdle()
+      return
+    }
+    guard let error else {
+      restoreIfIdle()
+      return
+    }
     inform(
       title: NSLocalizedString("Could not check for updates.", comment: "Update"),
       detail: error.localizedDescription
     )
   }
 
-  private func verifyChecksum(_ asset: ParetlyReleaseAsset, data: Data) throws {
-    var request = URLRequest(url: asset.downloadURL)
-    request.setValue("Paretly", forHTTPHeaderField: "User-Agent")
-    let semaphore = DispatchSemaphore(value: 0)
-    var body: Data?
-    var failed = false
-    URLSession.shared.dataTask(with: request) { downloaded, _, error in
-      body = downloaded
-      failed = error != nil
-      semaphore.signal()
-    }.resume()
-    semaphore.wait()
-    if failed || body == nil {
-      throw UpdateFailure(
-        title: NSLocalizedString("The download could not be verified.", comment: "Update"),
-        detail: NSLocalizedString("Paretly could not download the release checksum.", comment: "Update")
-      )
-    }
-    let text = String(data: body ?? Data(), encoding: .utf8) ?? ""
-    if !ParetlyChecksum.matches(data: data, publishedDigest: text) {
-      throw UpdateFailure(
-        title: NSLocalizedString("The download could not be verified.", comment: "Update"),
-        detail: NSLocalizedString("The package does not match the published SHA-256 checksum.", comment: "Update")
-      )
+  private func beginBackgroundVerification(
+    token: UUID,
+    stagedURL: URL,
+    asset: ParetlyReleaseAsset,
+    checksum: ParetlyReleaseAsset?,
+    version: String?
+  ) {
+    verificationQueue.async { [weak self] in
+      defer {
+        try? FileManager.default.removeItem(at: stagedURL)
+      }
+      guard let self, self.isCurrentDownload(token) else {
+        return
+      }
+      do {
+        if let metadataError = ParetlyDownloadVerification.validateMetadata(installer: asset, checksum: checksum) {
+          throw metadataError
+        }
+        let data = try Data(contentsOf: stagedURL)
+        guard self.isCurrentDownload(token) else {
+          return
+        }
+        guard data.count == asset.byteCount else {
+          throw ParetlyDownloadVerificationError.sizeMismatch(expected: asset.byteCount, actual: data.count)
+        }
+        guard let checksum else {
+          throw ParetlyDownloadVerificationError.missingChecksumAsset
+        }
+        self.fetchAndVerifyChecksum(
+          token: token,
+          packageData: data,
+          installer: asset,
+          checksum: checksum,
+          version: version
+        )
+      } catch {
+        self.finishVerificationWithError(error, token: token)
+      }
     }
   }
 
-  private func installDownload(_ data: Data) throws -> URL {
+  private func fetchAndVerifyChecksum(
+    token: UUID,
+    packageData: Data,
+    installer: ParetlyReleaseAsset,
+    checksum: ParetlyReleaseAsset,
+    version: String?
+  ) {
+    var request = URLRequest(url: checksum.downloadURL)
+    request.setValue("Paretly", forHTTPHeaderField: "User-Agent")
+    request.timeoutInterval = 30
+
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = 30
+    configuration.timeoutIntervalForResource = 30
+    let checksumSession = URLSession(configuration: configuration)
+
+    let task = checksumSession.dataTask(with: request) { [weak self] downloaded, response, error in
+      checksumSession.finishTasksAndInvalidate()
+      guard let self else { return }
+      if (error as? URLError)?.code == .cancelled {
+        return
+      }
+      let nsError = error as NSError?
+      if nsError?.domain == NSURLErrorDomain && nsError?.code == NSURLErrorCancelled {
+        return
+      }
+      let statusCode = (response as? HTTPURLResponse)?.statusCode
+      self.verificationQueue.async { [weak self] in
+        guard let self, self.isCurrentDownload(token) else {
+          return
+        }
+        do {
+          try ParetlyDownloadVerification.verify(
+            packageData: packageData,
+            installer: installer,
+            checksum: checksum,
+            checksumStatusCode: statusCode,
+            checksumData: downloaded,
+            checksumFailed: error != nil
+          )
+          guard self.isCurrentDownload(token) else {
+            return
+          }
+          let destination = try self.installDownload(packageData, version: version)
+          self.clearQuarantine(destination)
+          DispatchQueue.main.async { [weak self] in
+            self?.completeVerifiedDownload(destination: destination, token: token)
+          }
+        } catch {
+          self.finishVerificationWithError(error, token: token)
+        }
+      }
+    }
+
+    DispatchQueue.main.async { [weak self] in
+      guard let self else {
+        checksumSession.invalidateAndCancel()
+        return
+      }
+      guard self.isCurrentDownload(token) else {
+        checksumSession.invalidateAndCancel()
+        self.restoreIfIdle()
+        return
+      }
+      self.checksumSession = checksumSession
+      self.checksumTask = task
+      task.resume()
+    }
+  }
+
+  private func completeVerifiedDownload(destination: URL, token: UUID) {
+    guard isCurrentDownload(token) else {
+      restoreIfIdle()
+      return
+    }
+    resetDownloadState()
+    closeProgress()
+    let opened: Bool
+    switch ParetlyManualUpdate.handoff() {
+    case .revealAndOpen:
+      NSWorkspace.shared.activateFileViewerSelecting([destination])
+      opened = NSWorkspace.shared.open(destination)
+    }
+    let copy = ParetlyManualUpdate.completionCopy(openedInstaller: opened)
+    inform(
+      title: NSLocalizedString(copy.titleKey, comment: "Update"),
+      detail: NSLocalizedString(copy.detailKey, comment: "Update"),
+      informational: copy.informational
+    )
+  }
+
+  private func finishVerificationWithError(_ error: Error, token: UUID) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      guard self.isCurrentDownload(token) else {
+        self.restoreIfIdle()
+        return
+      }
+      self.resetDownloadState()
+      self.closeProgress()
+      if let verificationError = error as? ParetlyDownloadVerificationError {
+        let failure = self.verificationFailure(for: verificationError)
+        self.inform(title: failure.title, detail: failure.detail)
+      } else if let failure = error as? UpdateFailure {
+        self.inform(title: failure.title, detail: failure.detail)
+      } else {
+        self.inform(
+          title: NSLocalizedString("The download could not be verified.", comment: "Update"),
+          detail: error.localizedDescription
+        )
+      }
+    }
+  }
+
+  private func installDownload(_ data: Data, version: String?) throws -> URL {
     let downloads = try FileManager.default.url(
       for: .downloadsDirectory,
       in: .userDomainMask,
       appropriateFor: nil,
       create: true
     )
-    let destination = downloads.appendingPathComponent(ParetlyRelease.packageName)
-    if FileManager.default.fileExists(atPath: destination.path) {
-      try FileManager.default.removeItem(at: destination)
-    }
-    try data.write(to: destination, options: .atomic)
-    return destination
+    return try ParetlyManualUpdate.writePackage(data: data, in: downloads, version: version)
   }
 
   /// The file is one this process just wrote into the user's Downloads
@@ -409,6 +748,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
   }
 
   private func closeProgress() {
+    progressPanel?.onCancel = nil
     progressPanel?.close()
     progressPanel = nil
     progressIndicator = nil
@@ -427,6 +767,8 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
 
   @discardableResult
   private func present(_ alert: NSAlert) -> NSApplication.ModalResponse {
+    presentingAlert = true
+    defer { presentingAlert = false }
     alert.messageText = ParetlyAlertCopy.displayTitle(alert.messageText)
     if let icon = ParetlyAppIcon.image {
       alert.icon = icon

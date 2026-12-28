@@ -121,21 +121,32 @@ final class ParetlyInterfaceTests: XCTestCase {
     XCTAssertTrue(window.contains("ParetlyTryField.identifier"))
   }
 
-  func testAboutIdentityIsFilledIn() {
+  func testAboutIdentityIsFilledIn() throws {
     let about = ParetlyAbout.identity(name: "Paretly", shortVersion: "0.1.0", build: "51", commit: "87dcc38")
     XCTAssertTrue(about.isComplete)
     XCTAssertEqual(about.name, "Paretly")
     XCTAssertEqual(about.versionLine, "0.1.0 · build 51 · 87dcc38")
-    XCTAssertEqual(about.summary, "开箱即用的 macOS 中文输入法，基于 Rime")
+    XCTAssertEqual(about.summary, "Ready-to-use Chinese input method for macOS, built on Rime")
     XCTAssertTrue(about.squirrel.contains("鼠须管"))
     XCTAssertTrue(about.squirrel.contains("1.1.2"))
     XCTAssertTrue(about.librime.contains("1.16.0"))
     XCTAssertTrue(about.dictionary.contains("雾凇拼音"))
     XCTAssertTrue(about.dictionary.contains("2026.06.30"))
+    XCTAssertEqual(about.squirrelURL.absoluteString, "https://github.com/rime/squirrel")
+    XCTAssertEqual(about.librimeURL.absoluteString, "https://github.com/rime/librime")
+    XCTAssertEqual(about.dictionaryURL.absoluteString, "https://github.com/iDvel/rime-ice")
     XCTAssertEqual(about.license, "Licensed under GPL-3.0.")
     XCTAssertTrue(about.copyright.contains("2026"))
     XCTAssertEqual(about.repositoryURL.absoluteString, "https://github.com/QiuZekun/paretly-ime")
     XCTAssertEqual(about.releasesURL.absoluteString, "https://github.com/QiuZekun/paretly-ime/releases")
+
+    let aboutWindow = try source("sources/ParetlyAboutWindow.swift")
+    XCTAssertTrue(aboutWindow.contains("NSLocalizedString(identity.summary"))
+    XCTAssertTrue(aboutWindow.contains("NSLocalizedString(identity.license"))
+    XCTAssertTrue(aboutWindow.contains("NSLocalizedString(identity.copyright"))
+    XCTAssertTrue(aboutWindow.contains("Link(identity.squirrel, destination: identity.squirrelURL)"))
+    XCTAssertTrue(aboutWindow.contains("Link(identity.librime, destination: identity.librimeURL)"))
+    XCTAssertTrue(aboutWindow.contains("Link(identity.dictionary, destination: identity.dictionaryURL)"))
 
     let unset = ParetlyAbout.identity(
       name: "Paretly",
@@ -236,7 +247,7 @@ final class ParetlyInterfaceTests: XCTestCase {
       ["Update Now", "Later", "Skip This Version"]
     )
     XCTAssertEqual(ParetlyAlertCopy.offerButtonTitleKeys()[1], ParetlyAlertCopy.laterButton)
-    for title in ParetlyAlertCopy.offerButtonTitleKeys() + [ParetlyAlertCopy.okButton] {
+    for title in ParetlyAlertCopy.offerButtonTitleKeys() + [ParetlyAlertCopy.okButton, ParetlyAlertCopy.cancelButton] {
       XCTAssertTrue(isTitleCase(title), title)
       XCTAssertFalse(title.hasSuffix("."))
     }
@@ -256,6 +267,20 @@ final class ParetlyInterfaceTests: XCTestCase {
       XCTAssertEqual(translated(key, language: "zh-Hans", catalog: catalog).isEmpty, false, key)
       XCTAssertEqual(translated(key, language: "zh-Hant", catalog: catalog).isEmpty, false, key)
     }
+    for (key, _) in catalog {
+      XCTAssertFalse(translated(key, language: "zh-Hans", catalog: catalog).isEmpty, "Missing zh-Hans for \(key)")
+      XCTAssertFalse(translated(key, language: "zh-Hant", catalog: catalog).isEmpty, "Missing zh-Hant for \(key)")
+    }
+    XCTAssertEqual(translated("Cancel", language: "zh-Hans", catalog: catalog), "取消")
+    XCTAssertEqual(translated("Cancel", language: "zh-Hant", catalog: catalog), "取消")
+    XCTAssertEqual(
+      translated(ParetlyAbout.summary, language: "zh-Hans", catalog: catalog),
+      "开箱即用的 macOS 中文输入法，基于 Rime"
+    )
+    XCTAssertEqual(
+      translated(ParetlyAbout.summary, language: "zh-Hant", catalog: catalog),
+      "開箱即用的 macOS 中文輸入法，基於 Rime"
+    )
     XCTAssertEqual(translated("Settings…", language: "zh-Hans", catalog: catalog), "设置…")
     XCTAssertEqual(translated("Settings…", language: "zh-Hant", catalog: catalog), "設定…")
     XCTAssertEqual(translated("Check for Updates…", language: "zh-Hans", catalog: catalog), "检查更新…")

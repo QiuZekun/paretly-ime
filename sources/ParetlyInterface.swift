@@ -60,10 +60,29 @@ enum ParetlyInputInstall {
     if present.isEmpty {
       return .registerAndEnable
     }
-    if present.contains(where: { !$0.enabled || !$0.selectable }) {
-      return .enableWithoutRegister
+    let hasBrokenEnabled = present.contains { $0.enabled && !$0.selectable }
+    let hasSelectableEnabled = present.contains { $0.enabled && $0.selectable }
+    if hasSelectableEnabled && !hasBrokenEnabled {
+      return .leaveAlone
     }
-    return .leaveAlone
+    return .enableWithoutRegister
+  }
+
+  /// Modes to enable during installation or repair. If the user already has a
+  /// subset of modes enabled (for example Hans only, with Hant turned off),
+  /// only `alreadyEnabled` is re-enabled so an upgrade preserves disabled modes.
+  static func modesToEnable(
+    requested: [String],
+    alreadyEnabled: [String],
+    allModes: [String] = ParetlyInputSource.modes
+  ) -> [String] {
+    if !alreadyEnabled.isEmpty {
+      return alreadyEnabled
+    }
+    if !requested.isEmpty {
+      return requested
+    }
+    return allModes
   }
 }
 
@@ -190,12 +209,17 @@ enum ParetlyAbout {
   }
 
   static let licenseName = "GPL-3.0"
+  static let squirrelURL = paretlyURL("https://github.com/rime/squirrel")
+  static let librimeURL = paretlyURL("https://github.com/rime/librime")
+  static let rimeIceURL = paretlyURL("https://github.com/iDvel/rime-ice")
+  static let repositoryURL = paretlyURL("https://github.com/QiuZekun/paretly-ime")
+  static let releasesURL = paretlyURL("https://github.com/QiuZekun/paretly-ime/releases")
 
   static let credits: [Credit] = [
-    Credit(name: "Squirrel", url: paretlyURL("https://github.com/rime/squirrel")),
-    Credit(name: "librime", url: paretlyURL("https://github.com/rime/librime")),
-    Credit(name: "Rime ICE", url: paretlyURL("https://github.com/iDvel/rime-ice")),
-    Credit(name: "Paretly", url: paretlyURL("https://github.com/QiuZekun/paretly-ime"))
+    Credit(name: "Squirrel", url: squirrelURL),
+    Credit(name: "librime", url: librimeURL),
+    Credit(name: "Rime ICE", url: rimeIceURL),
+    Credit(name: "Paretly", url: repositoryURL)
   ]
 
   static func marketingVersion(in bundle: Bundle = .main) -> String? {
@@ -210,14 +234,12 @@ enum ParetlyAbout {
     return String(format: NSLocalizedString("Version %@", comment: "About"), trimmed)
   }
 
-  static let summary = "开箱即用的 macOS 中文输入法，基于 Rime"
+  static let summary = "Ready-to-use Chinese input method for macOS, built on Rime"
   static let squirrelVersion = "1.1.2"
   static let librimeVersion = "1.16.0"
   static let rimeIceVersion = "2026.06.30"
   static let copyright = "Copyright © 2026 Paretly contributors"
   static let license = "Licensed under GPL-3.0."
-  static let repositoryURL = paretlyURL("https://github.com/QiuZekun/paretly-ime")
-  static let releasesURL = paretlyURL("https://github.com/QiuZekun/paretly-ime/releases")
 
   /// Lines shown in the About window. Unexpanded build settings count as empty.
   static func current(in bundle: Bundle = .main) -> ParetlyAboutIdentity {
@@ -240,6 +262,9 @@ enum ParetlyAbout {
       squirrel: "Squirrel 鼠须管 \(squirrelVersion)",
       librime: "librime \(librimeVersion)",
       dictionary: "rime-ice 雾凇拼音 \(rimeIceVersion)",
+      squirrelURL: squirrelURL,
+      librimeURL: librimeURL,
+      dictionaryURL: rimeIceURL,
       license: license,
       copyright: copyright,
       repositoryURL: repositoryURL,
@@ -265,6 +290,9 @@ struct ParetlyAboutIdentity: Equatable {
   var squirrel: String
   var librime: String
   var dictionary: String
+  var squirrelURL: URL = ParetlyAbout.squirrelURL
+  var librimeURL: URL = ParetlyAbout.librimeURL
+  var dictionaryURL: URL = ParetlyAbout.rimeIceURL
   var license: String
   var copyright: String
   var repositoryURL: URL
@@ -291,6 +319,7 @@ enum ParetlyAlertCopy {
   static let laterButton = "Later"
   static let skipButton = "Skip This Version"
   static let okButton = "OK"
+  static let cancelButton = "Cancel"
 
   /// Primary (download and open in Installer), secondary (Escape), then the version to skip.
   static func offerButtonTitleKeys() -> [String] {
@@ -357,8 +386,12 @@ enum ParetlyInterfaceStrings {
     "Receive beta updates",
     "Beta releases are offered only when this is on. A beta build turns it on until you change it.",
     "Update Now downloads the package and opens it in Installer for you to install.",
+    "This release has no SHA-256 checksum file.",
+    "Could not open the installer automatically.",
+    "The verified package is selected in your Downloads folder. Right-click the package in Downloads and choose Open, or open System Settings > Privacy & Security and choose Open Anyway.",
     "Version %@",
     "Version unavailable",
+    ParetlyAbout.summary,
     "Copyright © 2026 Paretly contributors",
     "Licensed under GPL-3.0.",
     "Paretly is a GPL-3.0 fork of Squirrel. It uses librime and ships Rime ICE.",
@@ -375,7 +408,10 @@ enum ParetlyInterfaceStrings {
     keys.append(contentsOf: ParetlyInputMenu.itemSpecs.map(\.titleKey))
     keys.append(contentsOf: proseKeys)
     keys.append(ParetlyAlertCopy.updateButton)
+    keys.append(ParetlyAlertCopy.laterButton)
     keys.append(ParetlyAlertCopy.skipButton)
+    keys.append(ParetlyAlertCopy.okButton)
+    keys.append(ParetlyAlertCopy.cancelButton)
     keys.append(ParetlyApplyDeploy.buttonTitleKey)
     return keys
   }

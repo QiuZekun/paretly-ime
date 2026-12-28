@@ -121,8 +121,64 @@ final class ParetlyInputSourceTests: XCTestCase {
     ]
     XCTAssertEqual(ParetlyInputInstall.action(modes: mixed), .enableWithoutRegister)
 
+    // User intentionally turned off Traditional (Hant) and kept Simplified (Hans) selectable.
+    let hantOff = ParetlyInputModeState(
+      id: ParetlyInputSource.modeHant,
+      registered: true,
+      enabled: false,
+      selectable: false
+    )
+    let hantOffSelectCapable = ParetlyInputModeState(
+      id: ParetlyInputSource.modeHant,
+      registered: true,
+      enabled: false,
+      selectable: true
+    )
+    XCTAssertEqual(ParetlyInputInstall.action(modes: [ready, hantOff]), .leaveAlone)
+    XCTAssertEqual(ParetlyInputInstall.action(modes: [ready, hantOffSelectCapable]), .leaveAlone)
+
+    // User intentionally turned off Simplified (Hans) and kept Traditional (Hant) selectable.
+    let hantReady = ParetlyInputModeState(
+      id: ParetlyInputSource.modeHant,
+      registered: true,
+      enabled: true,
+      selectable: true
+    )
+    XCTAssertEqual(ParetlyInputInstall.action(modes: [disabled, hantReady]), .leaveAlone)
+
+    // Both registered modes disabled -> must enable without re-registering.
+    XCTAssertEqual(ParetlyInputInstall.action(modes: [disabled, hantOff]), .enableWithoutRegister)
+
+    // Repairing a stale Hans mode when Hant was turned off only re-enables Hans,
+    // even when postinstall passes both Hans and Hant on the command line.
+    XCTAssertEqual(ParetlyInputInstall.action(modes: [stale, hantOff]), .enableWithoutRegister)
+    XCTAssertEqual(
+      ParetlyInputInstall.modesToEnable(
+        requested: ParetlyInputSource.modes,
+        alreadyEnabled: [hans]
+      ),
+      [hans]
+    )
+    XCTAssertEqual(
+      ParetlyInputInstall.modesToEnable(
+        requested: ParetlyInputSource.modes,
+        alreadyEnabled: []
+      ),
+      ParetlyInputSource.modes
+    )
+    XCTAssertEqual(
+      ParetlyInputInstall.modesToEnable(
+        requested: [],
+        alreadyEnabled: []
+      ),
+      ParetlyInputSource.modes
+    )
+
     let installer = try text("sources/InputSource.swift")
     XCTAssertTrue(installer.contains("ParetlyInputInstall.action"))
+    XCTAssertTrue(installer.contains("ParetlyInputInstall.modesToEnable"))
+    XCTAssertTrue(installer.contains("ParetlyInputSource.modes.map"))
+    XCTAssertFalse(installer.contains("ParetlyInputSource.modes + [ParetlyInputSource.bundleIdentifier]"))
     XCTAssertTrue(installer.contains("kTISPropertyInputSourceIsSelectCapable"))
     XCTAssertTrue(installer.contains("not registering again"))
     XCTAssertTrue(installer.contains("not enabling again"))
@@ -135,9 +191,15 @@ final class ParetlyInputSourceTests: XCTestCase {
     XCTAssertFalse(source.contains("installWithAdministratorPrivileges"))
     XCTAssertFalse(source.contains("/usr/sbin/installer"))
     XCTAssertFalse(source.contains("NSAppleScript"))
+    XCTAssertFalse(source.contains("DispatchSemaphore"))
     XCTAssertTrue(source.contains("activateFileViewerSelecting"))
     XCTAssertTrue(source.contains("NSWorkspace.shared.open"))
     XCTAssertTrue(source.contains("ParetlyManualUpdate.handoff()"))
+    XCTAssertTrue(source.contains("ParetlyManualUpdate.writePackage"))
+    XCTAssertTrue(source.contains("ParetlyManualUpdate.completionCopy"))
+    XCTAssertTrue(source.contains("checkInFlight"))
+    XCTAssertTrue(source.contains("verifyingDownload"))
+    XCTAssertTrue(source.contains("cancelDownload"))
   }
 
   func testInfoPlistKeysDoNotReuseSquirrelIdentifiers() throws {

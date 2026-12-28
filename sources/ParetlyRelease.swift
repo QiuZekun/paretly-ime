@@ -8,6 +8,7 @@
 //  See LICENSE.txt.
 
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Version from a tag such as `v0.1.0` or a beta title `0.1.0-beta.12`.
@@ -69,16 +70,30 @@ struct ParetlyVersion: Equatable, Comparable {
     return ParetlyVersion(components: parsed.components, betaBuild: nil, ciBuild: build)
   }
 
-  static func < (lhs: ParetlyVersion, rhs: ParetlyVersion) -> Bool {
-    let count = max(lhs.components.count, rhs.components.count)
+  func compareCore(to other: ParetlyVersion) -> ComparisonResult {
+    let count = max(components.count, other.components.count)
     for index in 0..<count {
-      let left = index < lhs.components.count ? lhs.components[index] : 0
-      let right = index < rhs.components.count ? rhs.components[index] : 0
-      if left != right {
-        return left < right
+      let left = index < components.count ? components[index] : 0
+      let right = index < other.components.count ? other.components[index] : 0
+      if left < right {
+        return .orderedAscending
+      }
+      if left > right {
+        return .orderedDescending
       }
     }
-    return lhs.sortBuild < rhs.sortBuild
+    return .orderedSame
+  }
+
+  static func < (lhs: ParetlyVersion, rhs: ParetlyVersion) -> Bool {
+    switch lhs.compareCore(to: rhs) {
+    case .orderedAscending:
+      return true
+    case .orderedDescending:
+      return false
+    case .orderedSame:
+      return lhs.sortBuild < rhs.sortBuild
+    }
   }
 
   var display: String {
@@ -199,15 +214,35 @@ enum ParetlyReleaseCatalog {
   }
 
   /// `manual` still offers a version the user previously skipped.
-  static func decide(current: ParetlyVersion, newest: ParetlyRelease?, skipped: ParetlyVersion?, manual: Bool) -> ParetlyUpdateDecision {
+  /// When `includeBetas` is false and the running copy is a beta build, a
+  /// published stable release with the same or higher core version graduates
+  /// the user off the beta track onto that stable release.
+  static func decide(
+    current: ParetlyVersion,
+    newest: ParetlyRelease?,
+    skipped: ParetlyVersion?,
+    manual: Bool,
+    includeBetas: Bool = false
+  ) -> ParetlyUpdateDecision {
     guard let newest else {
       return .noRelease
     }
-    if newest.version <= current {
+    let graduatesBetaToStable = !includeBetas
+      && current.betaBuild != nil
+      && newest.version.betaBuild == nil
+      && newest.version.compareCore(to: current) != .orderedAscending
+
+    if !graduatesBetaToStable && newest.version <= current {
       return .upToDate
     }
-    if !manual, let skipped, newest.version <= skipped {
-      return .upToDate
+    if !manual, let skipped {
+      if graduatesBetaToStable, skipped.betaBuild != nil {
+        if newest.version.compareCore(to: skipped) == .orderedAscending {
+          return .upToDate
+        }
+      } else if newest.version <= skipped {
+        return .upToDate
+      }
     }
     return .available(newest)
   }
@@ -239,7 +274,8 @@ enum ParetlyReleaseCatalog {
     fetch: ParetlyReleaseFetch,
     current: ParetlyVersion?,
     skipped: ParetlyVersion?,
-    manual: Bool
+    manual: Bool,
+    includeBetas: Bool = false
   ) -> ParetlyManualResult {
     switch fetch {
     case .failed(let failure):
@@ -253,7 +289,13 @@ enum ParetlyReleaseCatalog {
       guard let current else {
         return .missingVersion
       }
-      switch decide(current: current, newest: newestStable(in: releases), skipped: skipped, manual: manual) {
+      switch decide(
+        current: current,
+        newest: newestStable(in: releases),
+        skipped: skipped,
+        manual: manual,
+        includeBetas: includeBetas
+      ) {
       case .available(let release):
         return .offer(release)
       case .upToDate:
@@ -361,6 +403,73 @@ enum ParetlyChecksum {
   }
 }
 
+enum ParetlyDownloadVerificationError: Error, Equatable {
+  case invalidExpectedSize
+  case sizeMismatch(expected: Int, actual: Int)
+  case missingChecksumAsset
+  case checksumDownloadFailed
+  case checksumMismatch
+}
+
+/// Mandatory integrity check for unsigned release packages before handoff.
+enum ParetlyDownloadVerification {
+  static func isHTTP2xx(_ statusCode: Int?) -> Bool {
+    guard let statusCode else {
+      return false
+    }
+    return (200..<300).contains(statusCode)
+  }
+
+  static func isHTTP2xx(_ response: URLResponse?) -> Bool {
+    isHTTP2xx((response as? HTTPURLResponse)?.statusCode)
+  }
+
+  static func validateMetadata(
+    installer: ParetlyReleaseAsset,
+    checksum: ParetlyReleaseAsset?
+  ) -> ParetlyDownloadVerificationError? {
+    guard installer.byteCount > 0 else {
+      return .invalidExpectedSize
+    }
+    guard checksum != nil else {
+      return .missingChecksumAsset
+    }
+    return nil
+  }
+
+  static func verify(
+    packageData: Data,
+    installer: ParetlyReleaseAsset,
+    checksum: ParetlyReleaseAsset?,
+    checksumStatusCode: Int?,
+    checksumData: Data?,
+    checksumFailed: Bool
+  ) throws {
+    guard installer.byteCount > 0 else {
+      throw ParetlyDownloadVerificationError.invalidExpectedSize
+    }
+    guard !packageData.isEmpty, packageData.count == installer.byteCount else {
+      throw ParetlyDownloadVerificationError.sizeMismatch(expected: installer.byteCount, actual: packageData.count)
+    }
+    guard checksum != nil else {
+      throw ParetlyDownloadVerificationError.missingChecksumAsset
+    }
+    guard !checksumFailed, isHTTP2xx(checksumStatusCode), let checksumData else {
+      throw ParetlyDownloadVerificationError.checksumDownloadFailed
+    }
+    guard let text = String(data: checksumData, encoding: .utf8),
+          ParetlyChecksum.matches(data: packageData, publishedDigest: text) else {
+      throw ParetlyDownloadVerificationError.checksumMismatch
+    }
+  }
+}
+
+struct ParetlyUpdateAlertCopy: Equatable {
+  var titleKey: String
+  var detailKey: String
+  var informational: Bool
+}
+
 /// In-app update never runs the installer. The user installs the downloaded
 /// package themselves.
 enum ParetlyManualUpdate: Equatable {
@@ -368,6 +477,119 @@ enum ParetlyManualUpdate: Equatable {
 
   static func handoff() -> Self {
     .revealAndOpen
+  }
+
+  static func completionCopy(openedInstaller: Bool) -> ParetlyUpdateAlertCopy {
+    if openedInstaller {
+      return ParetlyUpdateAlertCopy(
+        titleKey: "The installer is open.",
+        detailKey: "The package is in your Downloads folder. Install it with Installer. If macOS blocks it, right-click the package and choose Open, or open System Settings > Privacy & Security and choose Open Anyway.",
+        informational: true
+      )
+    }
+    return ParetlyUpdateAlertCopy(
+      titleKey: "Could not open the installer automatically.",
+      detailKey: "The verified package is selected in your Downloads folder. Right-click the package in Downloads and choose Open, or open System Settings > Privacy & Security and choose Open Anyway.",
+      informational: false
+    )
+  }
+
+  /// Writes the verified package into `directory` without ever deleting an
+  /// existing directory, symlink, or special file. Regular files are replaced
+  /// atomically via a same-directory temporary file and `replaceItemAt`.
+  static func writePackage(
+    data: Data,
+    in directory: URL,
+    version: String? = nil,
+    preferredName: String = ParetlyRelease.packageName
+  ) throws -> URL {
+    let fileManager = FileManager.default
+    let tempURL = directory.appendingPathComponent(".paretly-download-\(UUID().uuidString).pkg.tmp")
+    defer {
+      var tempStat = stat()
+      if lstat(tempURL.path, &tempStat) == 0 {
+        try? fileManager.removeItem(at: tempURL)
+      }
+    }
+    try data.write(to: tempURL, options: .withoutOverwriting)
+
+    let preferredURL = directory.appendingPathComponent(preferredName)
+    switch inspectDestination(preferredURL) {
+    case .absent:
+      do {
+        try fileManager.moveItem(at: tempURL, to: preferredURL)
+        return preferredURL
+      } catch {
+        // Race fallback if an item appeared after lstat.
+        if inspectDestination(preferredURL) == .regularFile {
+          let replaced = try fileManager.replaceItemAt(preferredURL, withItemAt: tempURL)
+          return replaced ?? preferredURL
+        }
+        let fallbackURL = nonConflictingDestination(in: directory, version: version, preferredName: preferredName)
+        try fileManager.moveItem(at: tempURL, to: fallbackURL)
+        return fallbackURL
+      }
+    case .regularFile:
+      let replaced = try fileManager.replaceItemAt(preferredURL, withItemAt: tempURL)
+      return replaced ?? preferredURL
+    case .nonRegularOrInaccessible:
+      let fallbackURL = nonConflictingDestination(in: directory, version: version, preferredName: preferredName)
+      try fileManager.moveItem(at: tempURL, to: fallbackURL)
+      return fallbackURL
+    }
+  }
+
+  private enum DestinationDisposition: Equatable {
+    case absent
+    case regularFile
+    case nonRegularOrInaccessible
+  }
+
+  private static func inspectDestination(_ url: URL) -> DestinationDisposition {
+    var info = stat()
+    if lstat(url.path, &info) != 0 {
+      if errno == ENOENT {
+        return .absent
+      }
+      return .nonRegularOrInaccessible
+    }
+    if (info.st_mode & S_IFMT) == S_IFREG {
+      return .regularFile
+    }
+    return .nonRegularOrInaccessible
+  }
+
+  private static func nonConflictingDestination(
+    in directory: URL,
+    version: String?,
+    preferredName: String
+  ) -> URL {
+    let nsName = preferredName as NSString
+    let ext = nsName.pathExtension
+    let stem = ext.isEmpty ? preferredName : nsName.deletingPathExtension
+    let suffix = ext.isEmpty ? "" : ".\(ext)"
+    let cleanVersion = (version ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") }
+
+    var candidates: [String] = []
+    if !cleanVersion.isEmpty {
+      candidates.append("\(stem)-\(cleanVersion)\(suffix)")
+      for index in 2...999 {
+        candidates.append("\(stem)-\(cleanVersion)-\(index)\(suffix)")
+      }
+    } else {
+      for index in 2...999 {
+        candidates.append("\(stem)-\(index)\(suffix)")
+      }
+    }
+    for name in candidates {
+      let url = directory.appendingPathComponent(name)
+      if inspectDestination(url) == .absent {
+        return url
+      }
+    }
+    return directory.appendingPathComponent("\(stem)-\(UUID().uuidString)\(suffix)")
   }
 }
 

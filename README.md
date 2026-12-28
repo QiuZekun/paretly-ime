@@ -17,7 +17,7 @@ Paretly 是 macOS 上的开源输入法，基于 [Rime / 中州韵](https://rime
 1. 下载 `Paretly-unsigned.pkg`。第一个版本的标签是 `v0.1.0`。
 2. 双击这个安装包。
 3. 安装位置是 `/Library/Input Methods/Paretly.app`。再装一次会原地替换输入法和 `/Applications` 里的 Paretly。安装脚本会先让正在运行的 Paretly 退出，再在当前登录用户的图形会话里注册并启用简体和繁体两种输入模式，然后重新打开，不用注销。如果菜单栏里还是不能切换，按下面的「菜单栏里无法切换到 Paretly」处理，不必重装。
-4. 启动台里会有 **Paretly**。点它打开设置窗口。输入法本体仍在「输入法」目录里，启动台不显示那个目录。
+4. 安装程序同时在 `/Applications/Paretly.app` 部署启动器，可从访达「应用程序」文件夹或聚焦搜索（Spotlight）打开设置窗口，也可直接从菜单栏输入法菜单进入 **设置…**。输入法本体仍在 `/Library/Input Methods/Paretly.app`；为保持单一 Dock 图标，启动器同样设为 `LSUIElement` 代理应用（macOS 13–15 的启动台默认隐藏代理应用）。
 
 也可以把 `Paretly.app` 放到 `~/Library/Input Methods/`，然后执行：
 
@@ -70,7 +70,7 @@ xattr -dr com.apple.quarantine ~/Downloads/Paretly-unsigned.pkg
 
 ## 打开设置
 
-菜单栏点 Paretly 的输入法图标，选 **设置…**。英文界面这一项是 **Settings…**，繁体中文是 **設定…**。启动台里的 **Paretly** 打开同一个窗口。窗口大小固定，不能缩放，绿色全屏按钮是停用的。放不下的内容在窗口里滚动。窗口会记住位置。Command-W 或 Esc 关闭窗口。焦点在顶部试用框里时，Esc 先结束这次输入。
+菜单栏点 Paretly 的输入法图标，选 **设置…**。英文界面这一项是 **Settings…**，繁体中文是 **設定…**。从「应用程序」文件夹或聚焦搜索打开 `/Applications/Paretly.app` 也会打开同一个窗口。窗口大小固定，不能缩放，绿色全屏按钮是停用的。放不下的内容在窗口里滚动。窗口会记住位置。Command-W 或 Esc 关闭窗口。焦点在顶部试用框里时，Esc 先结束这次输入。
 
 窗口是一页。顶部是图标、试用框（占位「打字试试看效果~」，在这里打字会弹出真正的候选窗）、状态、**应用并部署**。下面是同一张分组表单：
 
@@ -115,7 +115,7 @@ Paretly 自己的前端设置写在：
 sudo rm -rf "/Library/Input Methods/Paretly.app" "/Applications/Paretly.app"
 ```
 
-自己拷到用户目录的，删除 `~/Library/Input Methods/Paretly.app`。启动台里的 Paretly 也要删：`sudo rm -rf "/Applications/Paretly.app"`。
+自己拷到用户目录的，删除 `~/Library/Input Methods/Paretly.app`。如果「应用程序」目录里还有启动器，也一并删掉：`sudo rm -rf "/Applications/Paretly.app"`。
 
 4. 可选：忘掉安装包记录。
 
@@ -164,15 +164,15 @@ python3 resources/icons/generate.py
 
 - `resources/paretly.tiff`：16 pt 和 18 pt 的 @1x / @2x（16×16@72 dpi、32×32@144 dpi、18×18@72 dpi、36×36@144 dpi）。`Info.plist` 里 `TISIconIsTemplate` 为真，`tsInputMethodIconFileKey` 和每个输入模式的 `tsInputModeMenuIconFileKey`（以及备用、面板图标）都指向这个文件。系统会按模板图给浅色和深色菜单栏重新着色。
 - `resources/paretly.pdf`：同一张图的 18×18 pt 矢量，角色和鼠须管的 `rime.pdf` 一样，打进 App 里。
-- `resources/AppIcon.icns` 带上 macOS 要的全部尺寸（16、32、64、128、256、512、1024，含 @2x 对应的类型），`Assets.xcassets/AppIcon.appiconset/` 是同一套图。`CFBundleIconFile` 是 `AppIcon.icns`。输入法和 `/Applications` 里的启动台 App 都用这个文件。
+- `resources/AppIcon.icns` 带上 macOS 要的全部尺寸（16、32、64、128、256、512、1024，含 @2x 对应的类型），`Assets.xcassets/AppIcon.appiconset/` 是同一套图。`CFBundleIconFile` 是 `AppIcon.icns`。输入法和 `/Applications/Paretly.app` 启动器都用这个文件。
 
-### 启动台
+### 启动器与启动台
 
 输入法在 `/Library/Input Methods`，启动台不会列出它。`Info.plist` 里 `LSUIElement` 为真，进程从启动起就是代理应用，平时 Dock 里没有图标。打开设置或关于时，进程通过 `TransformProcessType` 转成前台应用并挂载设置菜单栏（`⌘Q` 只关闭设置窗口，不退出输入法），Dock 里只有一个图标；窗口关掉后转回代理应用，图标消失。
 
 `make` 编译 `launcher/main.swift`，放进 `Paretly.app/Contents/Resources/ParetlyLauncher.tar`。`scripts/postinstall` 再解到 `/Applications/Paretly.app`，并对输入法和启动器执行 `lsregister -f`。安装包是原地替换，Launch Services 会一直用旧的 `LSUIElement` 记录，除非强制刷新。记录和磁盘上的 plist 不一致时，一打开设置就会出现两个 Dock 图标。
 
-启动器自己的 `LSUIElement` 为真，Dock 不会给它图标，成功时也不去改激活策略（那一步会卡住，而且收不回已经画上的图标）。输入法已在运行时，启动器直接投递 `ParetlyShowSettingsNotification` 然后退出，不再启动第二个 Paretly 进程。没有输入法在跑时，它在后台拉起那一个进程并马上退出，不用 `NSWorkspace` 或 `open`。macOS 13 到 15 的启动台不列出代理应用；设置从输入法菜单打开，应用文件仍在 `/Applications/Paretly.app`。设置窗口里的「应用并部署」会按需写入变更后调用原有的 `deploy()`。
+启动器自己的 `LSUIElement` 为真，Dock 不会给它图标，成功时也不去改激活策略（那一步会卡住，而且收不回已经画上的图标）。输入法已在运行时，启动器直接投递 `ParetlyShowSettingsNotification` 然后退出，不再启动第二个 Paretly 进程。没有输入法在跑时，它在后台拉起那一个进程并马上退出，不用 `NSWorkspace` 或 `open`。应用固定位于 `/Applications/Paretly.app`，可从「应用程序」文件夹或聚焦搜索打开（设置也可从输入法菜单打开）；macOS 13 到 15 的启动台默认不列出 `LSUIElement` 代理应用。设置窗口里的「应用并部署」会按需写入变更后调用原有的 `deploy()`。
 
 不用指向输入法的替身。替身的目标不在启动台扫描的目录里。安装包里也不把第二个 `.app` 嵌进输入法目录，避免 `pkgbuild` 把它当成另一个可重定位的 bundle。
 
@@ -180,7 +180,7 @@ python3 resources/icons/generate.py
 
 在要发布的提交上推送标签 `v*`。标签必须是 `v` 加上由点分开的两到四段数字，例如 `v0.1.0`。`v0.1.0-rc1` 这种不会通过版本检查。
 
-GitHub Actions 会在原来的 macOS 任务里打未签名的 `package/Paretly.pkg`，再拷成 `dist/Paretly-unsigned.pkg`。每次构建把 `CFBundleVersion` 和安装包版本设成 `github.run_number`，这样新的 pkg 会盖过已经装上的那一份。推送标签时，再把标签去掉前缀 `v`，设成 `CFBundleShortVersionString`。然后用 `GITHUB_TOKEN`（`contents: write`）建一个 GitHub Release，附上这个 pkg 和 `Paretly-unsigned.pkg.sha256`（`sha256sum` 的结果），说明由 GitHub 自动生成。安装脚本会停掉正在运行的 Paretly，注册输入法，并把启动台用的 Paretly 解到 `/Applications`。
+GitHub Actions 会在原来的 macOS 任务里打未签名的 `package/Paretly.pkg`，再拷成 `dist/Paretly-unsigned.pkg`。每次构建把 `CFBundleVersion` 和安装包版本设成 `github.run_number`，这样新的 pkg 会盖过已经装上的那一份。推送标签时，再把标签去掉前缀 `v`，设成 `CFBundleShortVersionString`。然后用 `GITHUB_TOKEN`（`contents: write`）建一个 GitHub Release，附上这个 pkg 和 `Paretly-unsigned.pkg.sha256`（仅记录文件名 `Paretly-unsigned.pkg` 的 `sha256sum` 结果），说明由 GitHub 自动生成。安装脚本会停掉正在运行的 Paretly，注册输入法，并把启动器解到 `/Applications/Paretly.app`。
 
 第一个发布用的标签是 `v0.1.0`，对应 `CHANGELOG.md` 里的同名条目。推送这个标签才会真正发出 Release。不要用 `package/bump_version`：那是鼠须管留下的本地脚本，会自己提交并打标签。
 
@@ -190,11 +190,11 @@ pull request 上的构建不发布，营销版本保持工程里的 `0.1.0`，`C
 
 ## 检查更新
 
-输入法菜单和设置窗口（启动台里的 Paretly 打开的就是这个窗口）都有 **检查更新…**。Paretly 读取 GitHub Releases 里 `QiuZekun/paretly-ime` 的最新正式版本（跳过草稿和预发布），用标签 `vX.Y.Z` 和本机的 `CFBundleShortVersionString` 比较。
+输入法菜单和设置窗口（从「应用程序」文件夹或聚焦搜索打开 `/Applications/Paretly.app` 进入的也是这个窗口）都有 **检查更新…**。Paretly 读取 GitHub Releases 里 `QiuZekun/paretly-ime` 的最新正式版本（跳过草稿和预发布），用标签 `vX.Y.Z` 和本机的 `CFBundleShortVersionString` 比较。
 
-有新版本时弹出说明，可以选择 **下载更新**、**以后再说** 或 **跳过此版本**。下载写到 `~/Downloads/Paretly-unsigned.pkg`，核对文件大小和 SHA-256、清除隔离属性后，在访达里高亮该安装包并用系统「安装器」打开，由你手动完成原地安装。安装包没有签名，如果系统拦截，在安装包上右键选择「打开」，或到隐私与安全性里点「仍要打开」。
+有新版本时弹出说明，可以选择 **下载更新**、**以后再说** 或 **跳过此版本**。下载在后台核对文件大小和 SHA-256（支持取消），安全写到 `~/Downloads/Paretly-unsigned.pkg`（若存在同名目录或符号链接则自动改用不冲突文件名）并清除隔离属性后，在访达里高亮该安装包并用系统「安装器」打开，由你手动完成原地安装。安装包没有签名，如果系统拦截，在安装包上右键选择「打开」，或到隐私与安全性里点「仍要打开」。
 
-设置里的 **接收测试版（Beta）** 默认关闭。`main` 上打出来的测试版构建默认打开。打开之后，检查更新会把预发布算进去，先比版本号，再比构建号。同一个 `0.1.0` 上，构建号更大的测试版比已发布的稳定版新；`0.2.0` 仍然比任何 `0.1.0-beta.N` 新。
+设置里的 **接收测试版（Beta）** 默认关闭。`main` 上打出来的测试版构建默认打开。打开之后，检查更新会把预发布算进去，先比版本号，再比构建号。同一个 `0.1.0` 上，构建号更大的测试版比已发布的稳定版新；`0.2.0` 仍然比任何 `0.1.0-beta.N` 新。如果当前运行的是 `0.1.0-beta.N` 且关闭了 **接收测试版（Beta）**，检查更新会提供同核心版本或更高版本的正式版（如 `v0.1.0`），方便切回正式通道。
 
 已经是最新版本时会说明。仓库还没有正式 Release，或者 GitHub 对最新 Release 返回 404 时，手动检查显示「当前已是最新版本」，并写明目前还没有发布新版本和当前版本号；这不是错误。只有网络或 HTTP 失败才会报错，并带上原因。输入法菜单和设置窗口里的按钮都会触发同一次检查，提示会把输入法调到前台。输入法启动时最多每天自动检查一次，设置里的开关默认是开的。这里不用 Sparkle：未签名的安装包没法走 Sparkle 的 EdDSA 签名安装。
 
@@ -237,7 +237,7 @@ Download the installer from the GitHub Releases page: <https://github.com/QiuZek
 1. Download `Paretly-unsigned.pkg`. The first release tag is `v0.1.0`.
 2. Double-click the package.
 3. The package installs to `/Library/Input Methods/Paretly.app`. Installing it again replaces that bundle and the Paretly app in `/Applications`. The scripts quit the running input method, then register and enable both the Simplified and Traditional modes in the logged-in user's GUI session, and open Paretly again. A logout is not required. If the input menu still cannot switch to it, use [The input menu cannot switch to Paretly](#the-input-menu-cannot-switch-to-paretly) below instead of reinstalling.
-4. Launchpad gains a **Paretly** app. Open it to show the settings window. The input method itself stays in Input Methods, which Launchpad does not list.
+4. The installer also places a **Paretly** launcher at `/Applications/Paretly.app`. Open it from the Applications folder or Spotlight (or choose **Settings…** from the menu-bar input menu) to show the settings window. The input method itself stays in `/Library/Input Methods/Paretly.app`; because the launcher sets `LSUIElement` to avoid a duplicate Dock icon, Launchpad on macOS 13–15 hides agent apps.
 
 A copy in `~/Library/Input Methods/` also works. Run `Paretly --register-input-source` and `--enable-input-source` from that bundle.
 
@@ -285,7 +285,7 @@ The mode ids are `com.qiuzekun.inputmethod.Paretly.Hans` and `com.qiuzekun.input
 
 ### Open settings
 
-From the input menu, choose **Settings…**. Simplified Chinese shows **设置…**. Traditional Chinese shows **設定…**. The **Paretly** app in Launchpad opens the same window. The window has a fixed size: it does not resize, and the green zoom button is disabled. Content that does not fit scrolls inside the window. The window remembers its position. Command-W or Esc closes it. While the try-typing field is focused, Esc ends that edit first.
+From the input menu, choose **Settings…**. Simplified Chinese shows **设置…**. Traditional Chinese shows **設定…**. Opening `/Applications/Paretly.app` from the Applications folder or Spotlight opens the same window. The window has a fixed size: it does not resize, and the green zoom button is disabled. Content that does not fit scrolls inside the window. The window remembers its position. Command-W or Esc closes it. While the try-typing field is focused, Esc ends that edit first.
 
 The window is one page. The top bar is the icon, a try-typing field (placeholder “Type to try it~” / “打字试试看效果~”; typing there shows the real candidate window), status, and **Apply & Deploy**. Below that is one grouped form:
 
@@ -330,7 +330,7 @@ Paretly's own frontend files are:
 sudo rm -rf "/Library/Input Methods/Paretly.app" "/Applications/Paretly.app"
 ```
 
-If you copied the input method yourself, delete `~/Library/Input Methods/Paretly.app` as well. Also remove the Launchpad app with `sudo rm -rf "/Applications/Paretly.app"` if it is still there.
+If you copied the input method yourself, delete `~/Library/Input Methods/Paretly.app` as well. Also remove the launcher app with `sudo rm -rf "/Applications/Paretly.app"` if it is still there.
 
 4. Optionally forget the package receipt:
 
@@ -371,15 +371,15 @@ The script uses only the Python 3 standard library. It rewrites:
 
 - `resources/paretly.tiff` — 16 pt and 18 pt templates, each at @1x and @2x (16×16 at 72 dpi, 32×32 at 144 dpi, 18×18 at 72 dpi, 36×36 at 144 dpi). `TISIconIsTemplate` is true, and `tsInputMethodIconFileKey` plus each mode's `tsInputModeMenuIconFileKey` (and the alternate and palette keys) name this file. macOS tints the template for light and dark menu bars.
 - `resources/paretly.pdf` — the same drawing as an 18×18 pt vector, the role `rime.pdf` has in Squirrel. It is copied into the app.
-- `resources/AppIcon.icns` with every size macOS reads (16, 32, 64, 128, 256, 512, 1024, including the @2x types) and the same images in `Assets.xcassets/AppIcon.appiconset/`. `CFBundleIconFile` is `AppIcon.icns`. The input method and the Launchpad app in `/Applications` both use that file.
+- `resources/AppIcon.icns` with every size macOS reads (16, 32, 64, 128, 256, 512, 1024, including the @2x types) and the same images in `Assets.xcassets/AppIcon.appiconset/`. `CFBundleIconFile` is `AppIcon.icns`. The input method and the launcher at `/Applications/Paretly.app` both use that file.
 
-### Launchpad
+### Launcher and Launchpad
 
 The input method lives in `/Library/Input Methods`, so Launchpad does not list it. `LSUIElement` is true, so the process is an agent from the start and has no Dock icon while it is idle. Opening Settings or About transforms that one process into a foreground app and installs the Settings menu bar (`⌘Q` closes Settings without quitting the input method), which shows a single Dock icon. Closing the last window turns it back into an agent and the icon goes away.
 
 `make` compiles `launcher/main.swift` into `Paretly.app/Contents/Resources/ParetlyLauncher.tar`. `scripts/postinstall` unpacks that to `/Applications/Paretly.app` and runs `lsregister -f` on both bundles. An in-place package does not refresh Launch Services by itself. A cached `LSUIElement` value that does not match the plist on disk is what draws two Dock icons when Settings opens.
 
-The launcher is an agent too (`LSUIElement`), so it never takes a Dock tile, and the success path does not call `setActivationPolicy` (that call blocks on the Dock and does not remove a tile Launch Services already created). When the input method is already running, the launcher posts `ParetlyShowSettingsNotification` and exits. It does not start a second Paretly process. When nothing is running, it detaches one server and exits, without `NSWorkspace` or `open`. Launchpad on macOS 13–15 hides agent apps. Settings is in the input menu, and the bundle stays at `/Applications/Paretly.app`. **Apply & Deploy** in the settings window writes edits if needed and calls the existing `deploy()`.
+The launcher is an agent too (`LSUIElement`), so it never takes a Dock tile, and the success path does not call `setActivationPolicy` (that call blocks on the Dock and does not remove a tile Launch Services already created). When the input method is already running, the launcher posts `ParetlyShowSettingsNotification` and exits. It does not start a second Paretly process. When nothing is running, it detaches one server and exits, without `NSWorkspace` or `open`. The bundle lives at `/Applications/Paretly.app` and can be opened from the Applications folder or Spotlight (Settings is also in the input menu); Launchpad on macOS 13–15 hides `LSUIElement` agent apps. **Apply & Deploy** in the settings window writes edits if needed and calls the existing `deploy()`.
 
 An alias to the input method would not show up in Launchpad: the target is outside the folders Launchpad scans. The package also does not nest a second `.app` inside the input method, because `pkgbuild` would treat that as another relocatable bundle.
 
@@ -387,7 +387,7 @@ An alias to the input method would not show up in Launchpad: the target is outsi
 
 Push a `v*` tag on the commit you want to ship. The tag must be `v` plus two to four numeric components, such as `v0.1.0`. A tag like `v0.1.0-rc1` fails the version check.
 
-GitHub Actions reuses the existing macOS job to build `package/Paretly.pkg` and copies it to `dist/Paretly-unsigned.pkg`. Every build sets `CFBundleVersion` and the package version to `github.run_number`, so a newer package replaces the one already installed. A tag also strips the leading `v` and sets `CFBundleShortVersionString` from that number. The workflow then publishes a GitHub Release with `GITHUB_TOKEN` (`contents: write`), attaches the pkg and `Paretly-unsigned.pkg.sha256` (from `sha256sum`), and uses GitHub's auto-generated notes. The package scripts stop the running input method, register it, and unpack the Launchpad app to `/Applications`.
+GitHub Actions reuses the existing macOS job to build `package/Paretly.pkg` and copies it to `dist/Paretly-unsigned.pkg`. Every build sets `CFBundleVersion` and the package version to `github.run_number`, so a newer package replaces the one already installed. A tag also strips the leading `v` and sets `CFBundleShortVersionString` from that number. The workflow then publishes a GitHub Release with `GITHUB_TOKEN` (`contents: write`), attaches the pkg and `Paretly-unsigned.pkg.sha256` (recording only the basename `Paretly-unsigned.pkg` from `sha256sum`), and uses GitHub's auto-generated notes. The package scripts stop the running input method, register it, and unpack the launcher app to `/Applications/Paretly.app`.
 
 The tag for the first release is `v0.1.0`, the matching entry in `CHANGELOG.md`. Pushing that tag is what creates the Release. Do not use `package/bump_version`; that leftover Squirrel script commits and creates a tag locally.
 
@@ -397,11 +397,11 @@ A push to `main`, after the package build succeeds, also publishes a **prereleas
 
 ### Updates
 
-The input menu and the settings window (the Paretly app in Launchpad opens that window) both have **Check for Updates…**. Paretly reads the latest stable GitHub Release of `QiuZekun/paretly-ime` (drafts and prereleases are skipped) and compares the `vX.Y.Z` tag with `CFBundleShortVersionString`.
+The input menu and the settings window (also opened by `/Applications/Paretly.app` from the Applications folder or Spotlight) both have **Check for Updates…**. Paretly reads the latest stable GitHub Release of `QiuZekun/paretly-ime` (drafts and prereleases are skipped) and compares the `vX.Y.Z` tag with `CFBundleShortVersionString`.
 
-A newer release shows its notes and three buttons: **Update Now** (下载更新), **Later**, and **Skip This Version**. The package is saved to `~/Downloads/Paretly-unsigned.pkg`. Paretly checks the file size and the SHA-256 digest, clears the quarantine attribute, reveals the package in Finder, and opens it in Installer for you to install in place. The package scripts stop Paretly, keep the existing input source selectable, and open the input method again. The package is unsigned. The dialog explains Gatekeeper: right-click the package and choose Open, or choose Open Anyway in System Settings > Privacy & Security. If you are already up to date, it says so. When the repo has no published release, or GitHub returns 404 for the latest release, a manual check says you're up to date and that no newer version has been published yet (with the current version). That is not an error. Only a network or HTTP failure is reported, and the alert includes the reason. The input menu and the Settings button both run this check, and the alert is brought forward. An automatic check runs at most once a day on launch. The Settings switch for automatic checks defaults to on. Sparkle is not used for this: an unsigned package cannot go through Sparkle's EdDSA install path.
+A newer release shows its notes and three buttons: **Update Now** (下载更新), **Later**, and **Skip This Version**. Paretly verifies the file size and SHA-256 digest in the background (with a Cancel option), writes the package safely to `~/Downloads/Paretly-unsigned.pkg` (choosing a non-conflicting filename if a directory or symlink already has that name), clears the quarantine attribute, reveals the package in Finder, and opens it in Installer for you to install in place. The package scripts stop Paretly, keep the existing input source selectable, and open the input method again. The package is unsigned. The dialog explains Gatekeeper: right-click the package and choose Open, or choose Open Anyway in System Settings > Privacy & Security. If you are already up to date, it says so. When the repo has no published release, or GitHub returns 404 for the latest release, a manual check says you're up to date and that no newer version has been published yet (with the current version). That is not an error. Only a network or HTTP failure is reported, and the alert includes the reason. The input menu and the Settings button both run this check, and the alert is brought forward. An automatic check runs at most once a day on launch. The Settings switch for automatic checks defaults to on. Sparkle is not used for this: an unsigned package cannot go through Sparkle's EdDSA install path.
 
-**Receive beta updates** (接收测试版（Beta）) defaults to off. A build produced from `main` defaults to on. When it is on, the check includes prereleases and compares the semver core, then the build number. On the same `0.1.0`, a beta with a higher build number is newer than the stable release; `0.2.0` is still newer than any `0.1.0-beta.N`.
+**Receive beta updates** (接收测试版（Beta）) defaults to off. A build produced from `main` defaults to on. When it is on, the check includes prereleases and compares the semver core, then the build number. On the same `0.1.0`, a beta with a higher build number is newer than the stable release; `0.2.0` is still newer than any `0.1.0-beta.N`. Turning **Receive beta updates** off on a `0.1.0-beta.N` build offers the published `v0.1.0` stable release (or newer) so you can move back to the stable track.
 
 ### Credits and licenses
 

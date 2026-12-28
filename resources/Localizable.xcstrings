@@ -18,23 +18,6 @@
         }
       }
     },
-    "Check for updates..." : {
-      "comment" : "Menu item",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "检查新版本..."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "檢查新版本..."
-          }
-        }
-      }
-    },
     "Check for Updates…" : {
       "comment" : "Menu item",
       "localizations" : {
@@ -307,40 +290,6 @@
         }
       }
     },
-    "Paretly was updated." : {
-      "comment" : "Update",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paretly 已更新。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paretly 已更新。"
-          }
-        }
-      }
-    },
-    "The input method is opening again." : {
-      "comment" : "Update",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在重新打开输入法。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在重新打開輸入法。"
-          }
-        }
-      }
-    },
     "Later" : {
       "comment" : "Update",
       "localizations" : {
@@ -354,23 +303,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "以後再說"
-          }
-        }
-      }
-    },
-    "Skip this version" : {
-      "comment" : "Update",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "跳过此版本"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "跳過此版本"
           }
         }
       }
@@ -616,40 +548,6 @@
         }
       }
     },
-    "Logs..." : {
-      "comment" : "Menu item",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "日志..."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "日誌..."
-          }
-        }
-      }
-    },
-    "Rime Wiki..." : {
-      "comment" : "Menu item",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在线文档..."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在線文檔..."
-          }
-        }
-      }
-    },
     "Settings…" : {
       "comment" : "Menu item",
       "localizations" : {
@@ -720,39 +618,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Paretly 設定"
-          }
-        }
-      }
-    },
-    "Paretly Colors" : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paretly 配色"
-          }
-        }
-      }
-    },
-    "Light Preview" : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "浅色预览"
-          }
-        }
-      }
-    },
-    "Dark Preview" : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "深色预览"
           }
         }
       }
@@ -859,28 +724,6 @@
         }
       }
     },
-    "Used when the system appearance is light" : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "系统浅色外观时使用"
-          }
-        }
-      }
-    },
-    "Used when the system appearance is dark" : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "系统深色外观时使用"
-          }
-        }
-      }
-    },
     "Horizontal" : {
       "comment" : "Settings",
       "localizations" : {
@@ -966,23 +809,6 @@
         }
       }
     },
-    "Click a card to fill the selected slot, then Apply to save and redeploy." : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "点卡片赋给当前槽位，再点应用写入并重新部署"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "點卡片填入目前選取的外觀，再點「套用」儲存並重新部署。"
-          }
-        }
-      }
-    },
     "Writing…" : {
       "comment" : "Settings",
       "localizations" : {
@@ -1030,23 +856,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已寫入並重新部署。"
-          }
-        }
-      }
-    },
-    "No changes to write." : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没有需要写入的改动。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "沒有需要寫入的變更。"
           }
         }
       }
@@ -1255,23 +1064,6 @@
         }
       }
     },
-    "General" : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "常规"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "一般"
-          }
-        }
-      }
-    },
     "Appearance" : {
       "comment" : "Settings",
       "localizations" : {
@@ -1357,23 +1149,6 @@
         }
       }
     },
-    "Paretly — %@" : {
-      "comment" : "Window title",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paretly — %@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paretly — %@"
-          }
-        }
-      }
-    },
     "Settings File" : {
       "comment" : "Settings",
       "localizations" : {
@@ -1421,23 +1196,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "把這個視窗裡的變更寫入 paretly.custom.yaml 並重新部署 Rime，同時載入手動修改的 Rime 檔案。"
-          }
-        }
-      }
-    },
-    "Apply writes changed colors, layout, and sizes to ~/Library/Rime/paretly.custom.yaml, keeps other patches, and redeploys Rime." : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“应用”只把改过的配色、排列和字号写入 ~/Library/Rime/paretly.custom.yaml，并保留其它补丁，然后重新部署。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「套用」只把改過的配色、排列和字級寫入 ~/Library/Rime/paretly.custom.yaml，並保留其它補丁，然後重新部署。"
           }
         }
       }
@@ -1714,40 +1472,6 @@
         }
       }
     },
-    "Paretly checks GitHub for a newer release. Checking does not replace the running copy." : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paretly 会在 GitHub 上查找新版本。检查更新不会替换正在运行的副本。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paretly 會在 GitHub 上尋找新版本。檢查更新不會替換正在執行的副本。"
-          }
-        }
-      }
-    },
-    "Redeploy reloads Rime. It does not change the choices in this window." : {
-      "comment" : "Settings",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“重新部署”会重新载入 Rime，不会改动这个窗口里的选择。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「重新部署」會重新載入 Rime，不會改動這個視窗裡的選擇。"
-          }
-        }
-      }
-    },
     "Version %@" : {
       "comment" : "About",
       "localizations" : {
@@ -1972,106 +1696,341 @@
     "Hide Paretly" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "隐藏 Paretly" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "隱藏 Paretly" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏 Paretly"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隱藏 Paretly"
+          }
+        }
       }
     },
     "Hide Others" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "隐藏其他" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "隱藏其他" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏其他"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隱藏其他"
+          }
+        }
       }
     },
     "Show All" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全部显示" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "全部顯示" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部显示"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部顯示"
+          }
+        }
       }
     },
     "Close Settings" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭设置" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "關閉設定" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉設定"
+          }
+        }
       }
     },
     "Edit" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "编辑" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "編輯" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "編輯"
+          }
+        }
       }
     },
     "Undo" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "撤销" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "還原" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撤销"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "還原"
+          }
+        }
       }
     },
     "Redo" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重做" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "重做" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重做"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重做"
+          }
+        }
       }
     },
     "Cut" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "剪切" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "剪下" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪切"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪下"
+          }
+        }
       }
     },
     "Copy" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "拷贝" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "拷貝" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷貝"
+          }
+        }
       }
     },
     "Paste" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "粘贴" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "貼上" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "貼上"
+          }
+        }
       }
     },
     "Select All" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全选" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "全選" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全选"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全選"
+          }
+        }
       }
     },
     "Window" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "窗口" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "視窗" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "窗口"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "視窗"
+          }
+        }
       }
     },
     "Minimize" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "最小化" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "最小化" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最小化"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最小化"
+          }
+        }
       }
     },
     "Copyright © 2026 Paretly contributors" : {
       "comment" : "About",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "版权所有 © 2026 Paretly 贡献者" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "版權所有 © 2026 Paretly 貢獻者" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "版权所有 © 2026 Paretly 贡献者"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "版權所有 © 2026 Paretly 貢獻者"
+          }
+        }
       }
     },
     "Close" : {
       "comment" : "Menu",
       "localizations" : {
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭" } },
-        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "關閉" } }
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "comment" : "Update",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消"
+          }
+        }
+      }
+    },
+    "Ready-to-use Chinese input method for macOS, built on Rime" : {
+      "comment" : "About",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开箱即用的 macOS 中文输入法，基于 Rime"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開箱即用的 macOS 中文輸入法，基於 Rime"
+          }
+        }
+      }
+    },
+    "This release has no SHA-256 checksum file." : {
+      "comment" : "Update",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该版本缺少 SHA-256 校验文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本缺少 SHA-256 校驗檔。"
+          }
+        }
+      }
+    },
+    "Could not open the installer automatically." : {
+      "comment" : "Update",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能自动打开安装器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能自動打開安裝程式。"
+          }
+        }
+      }
+    },
+    "The verified package is selected in your Downloads folder. Right-click the package in Downloads and choose Open, or open System Settings > Privacy & Security and choose Open Anyway." : {
+      "comment" : "Update",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已校验的安装包已在「下载」文件夹中选中。请在「下载」文件夹中右键点击安装包并选择「打开」，或到系统设置 > 隐私与安全性点「仍要打开」。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已校驗的安裝包已在「下載項目」檔案夾中選取。請在「下載項目」檔案夾中於安裝包上按右鍵選擇「打開」，或到系統設定 > 隱私權與安全性點「仍要打開」。"
+          }
+        }
       }
     }
   },

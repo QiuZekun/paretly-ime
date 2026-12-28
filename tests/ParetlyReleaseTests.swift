@@ -7,6 +7,7 @@
 //  This file is part of Paretly, a GPL-3.0 fork of Squirrel (鼠须管).
 //  See LICENSE.txt.
 
+import Darwin
 import XCTest
 
 final class ParetlyReleaseTests: XCTestCase {
@@ -85,7 +86,8 @@ final class ParetlyReleaseTests: XCTestCase {
         current: onStable,
         newest: ParetlyReleaseCatalog.newestStable(in: withBetas),
         skipped: nil,
-        manual: true
+        manual: true,
+        includeBetas: true
       ),
       .available(withBetas[2])
     )
@@ -95,7 +97,8 @@ final class ParetlyReleaseTests: XCTestCase {
         current: onNewerBeta,
         newest: ParetlyReleaseCatalog.newestStable(in: withBetas),
         skipped: nil,
-        manual: true
+        manual: true,
+        includeBetas: true
       ),
       .upToDate
     )
@@ -105,7 +108,8 @@ final class ParetlyReleaseTests: XCTestCase {
         current: onOldBeta,
         newest: ParetlyReleaseCatalog.newestStable(in: stableOnly),
         skipped: nil,
-        manual: true
+        manual: true,
+        includeBetas: true
       ),
       .upToDate
     )
@@ -115,9 +119,116 @@ final class ParetlyReleaseTests: XCTestCase {
         current: onNewerBeta,
         newest: laterStable,
         skipped: nil,
-        manual: false
+        manual: false,
+        includeBetas: true
       ),
       .available(laterStable)
+    )
+  }
+
+  func testBetaBuildGraduatesToStableWhenBetaChannelIsTurnedOff() {
+    let stable010 = sampleRelease("0.1.0")
+    let stable020 = sampleRelease("0.2.0")
+    let beta58 = ParetlyVersion.installed(shortVersion: "0.1.0", bundleVersion: "58", channel: "beta")!
+    let beta020 = ParetlyVersion.parse("0.2.0-beta.1")!
+    let installedStable = ParetlyVersion.installed(shortVersion: "0.1.0", bundleVersion: "59", channel: "stable")!
+
+    // Turning off "Receive beta updates" on 0.1.0-beta.58 offers stable v0.1.0.
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.decide(
+        current: beta58,
+        newest: stable010,
+        skipped: nil,
+        manual: false,
+        includeBetas: false
+      ),
+      .available(stable010)
+    )
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.outcome(
+        fetch: .catalog([stable010]),
+        current: beta58,
+        skipped: nil,
+        manual: true,
+        includeBetas: false
+      ),
+      .offer(stable010)
+    )
+    // Keeping beta updates ON does not downgrade 0.1.0-beta.58 to 0.1.0.
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.decide(
+        current: beta58,
+        newest: stable010,
+        skipped: nil,
+        manual: true,
+        includeBetas: true
+      ),
+      .upToDate
+    )
+    // Does not downgrade a higher-core beta (0.2.0-beta.1) to an older stable (0.1.0).
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.decide(
+        current: beta020,
+        newest: stable010,
+        skipped: nil,
+        manual: true,
+        includeBetas: false
+      ),
+      .upToDate
+    )
+    // Higher-core stable is offered regardless of includeBetas.
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.decide(
+        current: beta58,
+        newest: stable020,
+        skipped: nil,
+        manual: false,
+        includeBetas: false
+      ),
+      .available(stable020)
+    )
+    // Skipping a same-core beta does not suppress graduating to stable 0.1.0,
+    // while skipping stable 0.1.0 itself suppresses automatic checks only.
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.decide(
+        current: beta58,
+        newest: stable010,
+        skipped: ParetlyVersion.parse("0.1.0-beta.60"),
+        manual: false,
+        includeBetas: false
+      ),
+      .available(stable010)
+    )
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.decide(
+        current: beta58,
+        newest: stable010,
+        skipped: ParetlyVersion.parse("0.1.0"),
+        manual: false,
+        includeBetas: false
+      ),
+      .upToDate
+    )
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.decide(
+        current: beta58,
+        newest: stable010,
+        skipped: ParetlyVersion.parse("0.1.0"),
+        manual: true,
+        includeBetas: false
+      ),
+      .available(stable010)
+    )
+    // Already running stable 0.1.0 stays up to date against v0.1.0.
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.decide(
+        current: installedStable,
+        newest: stable010,
+        skipped: nil,
+        manual: true,
+        includeBetas: false
+      ),
+      .upToDate
     )
   }
 
@@ -284,6 +395,218 @@ final class ParetlyReleaseTests: XCTestCase {
     XCTAssertEqual(ParetlyChecksum.sha256Hex(of: data), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     XCTAssertTrue(ParetlyChecksum.matches(data: data, publishedDigest: ParetlyChecksum.sha256Hex(of: data).uppercased()))
     XCTAssertFalse(ParetlyChecksum.matches(data: data, publishedDigest: String(repeating: "ab", count: 32)))
+  }
+
+  func testMandatoryDownloadVerificationRejectsMissingChecksumZeroSizeAndNon2xx() throws {
+    let payload = Data("paretly-pkg-payload".utf8)
+    let digestLine = "\(ParetlyChecksum.sha256Hex(of: payload))  \(ParetlyRelease.packageName)\n"
+    let digestData = Data(digestLine.utf8)
+    let validInstaller = ParetlyReleaseAsset(
+      name: ParetlyRelease.packageName,
+      byteCount: payload.count,
+      downloadURL: URL(string: "https://example.com/Paretly-unsigned.pkg")!
+    )
+    let validChecksum = ParetlyReleaseAsset(
+      name: ParetlyRelease.checksumName,
+      byteCount: digestData.count,
+      downloadURL: URL(string: "https://example.com/Paretly-unsigned.pkg.sha256")!
+    )
+
+    XCTAssertNil(ParetlyDownloadVerification.validateMetadata(installer: validInstaller, checksum: validChecksum))
+    XCTAssertNoThrow(try ParetlyDownloadVerification.verify(
+      packageData: payload,
+      installer: validInstaller,
+      checksum: validChecksum,
+      checksumStatusCode: 200,
+      checksumData: digestData,
+      checksumFailed: false
+    ))
+
+    // Zero or negative expected size is rejected unconditionally.
+    for badSize in [0, -1] {
+      var zeroInstaller = validInstaller
+      zeroInstaller.byteCount = badSize
+      XCTAssertEqual(
+        ParetlyDownloadVerification.validateMetadata(installer: zeroInstaller, checksum: validChecksum),
+        .invalidExpectedSize
+      )
+      XCTAssertThrowsError(try ParetlyDownloadVerification.verify(
+        packageData: payload,
+        installer: zeroInstaller,
+        checksum: validChecksum,
+        checksumStatusCode: 200,
+        checksumData: digestData,
+        checksumFailed: false
+      )) { error in
+        XCTAssertEqual(error as? ParetlyDownloadVerificationError, .invalidExpectedSize)
+      }
+    }
+
+    // Missing checksum attachment is rejected even when catalog parsing kept the release.
+    XCTAssertEqual(
+      ParetlyDownloadVerification.validateMetadata(installer: validInstaller, checksum: nil),
+      .missingChecksumAsset
+    )
+    XCTAssertThrowsError(try ParetlyDownloadVerification.verify(
+      packageData: payload,
+      installer: validInstaller,
+      checksum: nil,
+      checksumStatusCode: 200,
+      checksumData: digestData,
+      checksumFailed: false
+    )) { error in
+      XCTAssertEqual(error as? ParetlyDownloadVerificationError, .missingChecksumAsset)
+    }
+
+    // Package byte-count mismatch is rejected before checksum acceptance.
+    XCTAssertThrowsError(try ParetlyDownloadVerification.verify(
+      packageData: Data("short".utf8),
+      installer: validInstaller,
+      checksum: validChecksum,
+      checksumStatusCode: 200,
+      checksumData: digestData,
+      checksumFailed: false
+    )) { error in
+      XCTAssertEqual(
+        error as? ParetlyDownloadVerificationError,
+        .sizeMismatch(expected: payload.count, actual: 5)
+      )
+    }
+
+    // Non-2xx HTTP status or transport failure on .sha256 reports checksumDownloadFailed.
+    for badStatus in [nil, 302, 403, 404, 500, 503] {
+      XCTAssertFalse(ParetlyDownloadVerification.isHTTP2xx(badStatus))
+      XCTAssertThrowsError(try ParetlyDownloadVerification.verify(
+        packageData: payload,
+        installer: validInstaller,
+        checksum: validChecksum,
+        checksumStatusCode: badStatus,
+        checksumData: digestData,
+        checksumFailed: false
+      )) { error in
+        XCTAssertEqual(error as? ParetlyDownloadVerificationError, .checksumDownloadFailed)
+      }
+    }
+    XCTAssertThrowsError(try ParetlyDownloadVerification.verify(
+      packageData: payload,
+      installer: validInstaller,
+      checksum: validChecksum,
+      checksumStatusCode: 200,
+      checksumData: digestData,
+      checksumFailed: true
+    )) { error in
+      XCTAssertEqual(error as? ParetlyDownloadVerificationError, .checksumDownloadFailed)
+    }
+
+    // Wrong or unreadable SHA-256 content is rejected with checksumMismatch.
+    let wrongDigest = Data((String(repeating: "0", count: 64) + "  Paretly-unsigned.pkg\n").utf8)
+    XCTAssertThrowsError(try ParetlyDownloadVerification.verify(
+      packageData: payload,
+      installer: validInstaller,
+      checksum: validChecksum,
+      checksumStatusCode: 200,
+      checksumData: wrongDigest,
+      checksumFailed: false
+    )) { error in
+      XCTAssertEqual(error as? ParetlyDownloadVerificationError, .checksumMismatch)
+    }
+  }
+
+  func testSafePackageWriteNeverDeletesDirectoriesOrSymlinksAndReplacesRegularFiles() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("paretly-write-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    // 1. Fresh write into empty directory, then atomic replacement of a regular file.
+    let firstDir = root.appendingPathComponent("regular", isDirectory: true)
+    try fm.createDirectory(at: firstDir, withIntermediateDirectories: true)
+    let v1 = Data("pkg-v1".utf8)
+    let v2 = Data("pkg-v2-updated".utf8)
+    let written1 = try ParetlyManualUpdate.writePackage(data: v1, in: firstDir, version: "0.1.0")
+    XCTAssertEqual(written1.lastPathComponent, ParetlyRelease.packageName)
+    XCTAssertEqual(try Data(contentsOf: written1), v1)
+
+    let written2 = try ParetlyManualUpdate.writePackage(data: v2, in: firstDir, version: "0.1.0")
+    XCTAssertEqual(written2.lastPathComponent, ParetlyRelease.packageName)
+    XCTAssertEqual(try Data(contentsOf: written2), v2)
+    let leftovers = try fm.contentsOfDirectory(atPath: firstDir.path).filter { $0.contains(".tmp") }
+    XCTAssertTrue(leftovers.isEmpty, "Temporary files must be cleaned up: \(leftovers)")
+
+    // 2. Existing directory named Paretly-unsigned.pkg must NEVER be deleted.
+    let dirCase = root.appendingPathComponent("dir-collision", isDirectory: true)
+    let preciousDir = dirCase.appendingPathComponent(ParetlyRelease.packageName, isDirectory: true)
+    try fm.createDirectory(at: preciousDir, withIntermediateDirectories: true)
+    let nestedFile = preciousDir.appendingPathComponent("important.txt")
+    try Data("keep-me".utf8).write(to: nestedFile)
+
+    let fallback1 = try ParetlyManualUpdate.writePackage(data: v1, in: dirCase, version: "0.1.0")
+    XCTAssertEqual(fallback1.lastPathComponent, "Paretly-unsigned-0.1.0.pkg")
+    XCTAssertEqual(try Data(contentsOf: fallback1), v1)
+    var isDirectory: ObjCBool = false
+    XCTAssertTrue(fm.fileExists(atPath: preciousDir.path, isDirectory: &isDirectory) && isDirectory.boolValue)
+    XCTAssertEqual(try String(contentsOf: nestedFile, encoding: .utf8), "keep-me")
+
+    let fallback2 = try ParetlyManualUpdate.writePackage(data: v2, in: dirCase, version: "0.1.0")
+    XCTAssertEqual(fallback2.lastPathComponent, "Paretly-unsigned-0.1.0-2.pkg")
+    XCTAssertEqual(try Data(contentsOf: fallback2), v2)
+
+    // 3. Existing symlink (valid or dangling) named Paretly-unsigned.pkg must NEVER be removed or followed.
+    let linkCase = root.appendingPathComponent("symlink-collision", isDirectory: true)
+    try fm.createDirectory(at: linkCase, withIntermediateDirectories: true)
+    let canary = linkCase.appendingPathComponent("canary.txt")
+    try Data("do-not-overwrite".utf8).write(to: canary)
+    let symlinkURL = linkCase.appendingPathComponent(ParetlyRelease.packageName)
+    try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: canary)
+
+    let linkFallback = try ParetlyManualUpdate.writePackage(data: v2, in: linkCase, version: "0.1.0")
+    XCTAssertEqual(linkFallback.lastPathComponent, "Paretly-unsigned-0.1.0.pkg")
+    XCTAssertEqual(try Data(contentsOf: linkFallback), v2)
+    XCTAssertEqual(try String(contentsOf: canary, encoding: .utf8), "do-not-overwrite")
+    let linkAttrs = try fm.attributesOfItem(atPath: symlinkURL.path)
+    XCTAssertEqual(linkAttrs[.type] as? FileAttributeType, .typeSymbolicLink)
+
+    // Dangling symlink case.
+    let brokenCase = root.appendingPathComponent("broken-symlink", isDirectory: true)
+    try fm.createDirectory(at: brokenCase, withIntermediateDirectories: true)
+    let brokenLink = brokenCase.appendingPathComponent(ParetlyRelease.packageName)
+    try fm.createSymbolicLink(atPath: brokenLink.path, withDestinationPath: "nonexistent-target")
+    let brokenFallback = try ParetlyManualUpdate.writePackage(data: v1, in: brokenCase, version: nil)
+    XCTAssertEqual(brokenFallback.lastPathComponent, "Paretly-unsigned-2.pkg")
+    XCTAssertEqual(try fm.attributesOfItem(atPath: brokenLink.path)[.type] as? FileAttributeType, .typeSymbolicLink)
+
+    // 4. Special file (FIFO) named Paretly-unsigned.pkg must NEVER be deleted.
+    let fifoCase = root.appendingPathComponent("fifo-collision", isDirectory: true)
+    try fm.createDirectory(at: fifoCase, withIntermediateDirectories: true)
+    let fifoPath = fifoCase.appendingPathComponent(ParetlyRelease.packageName).path
+    XCTAssertEqual(mkfifo(fifoPath, 0o600), 0)
+    let fifoFallback = try ParetlyManualUpdate.writePackage(data: v1, in: fifoCase, version: "0.1.0-beta.59")
+    XCTAssertEqual(fifoFallback.lastPathComponent, "Paretly-unsigned-0.1.0-beta.59.pkg")
+    var fifoStat = stat()
+    XCTAssertEqual(lstat(fifoPath, &fifoStat), 0)
+    XCTAssertEqual(fifoStat.st_mode & S_IFMT, S_IFIFO)
+  }
+
+  func testInstallerHandoffCopyAndWorkflowChecksumUseBasename() throws {
+    let opened = ParetlyManualUpdate.completionCopy(openedInstaller: true)
+    XCTAssertEqual(opened.titleKey, "The installer is open.")
+    XCTAssertTrue(opened.informational)
+
+    let blocked = ParetlyManualUpdate.completionCopy(openedInstaller: false)
+    XCTAssertNotEqual(blocked.titleKey, "The installer is open.")
+    XCTAssertEqual(blocked.titleKey, "Could not open the installer automatically.")
+    XCTAssertFalse(blocked.informational)
+
+    let workflowURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent(".github/workflows/build.yml")
+    let workflow = try String(contentsOf: workflowURL, encoding: .utf8)
+    XCTAssertFalse(workflow.contains("sha256sum \"${pkg}\""))
+    let generateLine = "(cd \"$(dirname \"${pkg}\")\" && sha256sum \"$(basename \"${pkg}\")\") > \"${pkg}.sha256\""
+    let verifyLine = "(cd \"$(dirname \"${pkg}\")\" && sha256sum -c \"$(basename \"${pkg}.sha256\")\")"
+    XCTAssertEqual(workflow.components(separatedBy: generateLine).count - 1, 2)
+    XCTAssertEqual(workflow.components(separatedBy: verifyLine).count - 1, 2)
   }
 
   private func sampleRelease(_ version: String) -> ParetlyRelease {

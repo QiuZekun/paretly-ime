@@ -174,7 +174,8 @@ jobs:
           test -n "${pkg}"
           ls -lh "${pkg}"
           # Published next to the package so the app can verify the download.
-          sha256sum "${pkg}" > "${pkg}.sha256"
+          (cd "$(dirname "${pkg}")" && sha256sum "$(basename "${pkg}")") > "${pkg}.sha256"
+          (cd "$(dirname "${pkg}")" && sha256sum -c "$(basename "${pkg}.sha256")")
           gh release create "${GITHUB_REF_NAME}" \
             "${pkg}" \
             "${pkg}.sha256" \
@@ -212,7 +213,8 @@ jobs:
           pkg="$(find dist -type f -name 'Paretly-unsigned.pkg' -print -quit)"
           test -n "${pkg}"
           ls -lh "${pkg}"
-          sha256sum "${pkg}" > "${pkg}.sha256"
+          (cd "$(dirname "${pkg}")" && sha256sum "$(basename "${pkg}")") > "${pkg}.sha256"
+          (cd "$(dirname "${pkg}")" && sha256sum -c "$(basename "${pkg}.sha256")")
           tag="beta-${GITHUB_RUN_NUMBER}"
           title="${SHORT_VERSION}-beta.${GITHUB_RUN_NUMBER}"
           if [[ ! "${title}" =~ ^[0-9]+(\.[0-9]+){1,3}-beta\.[0-9]+$ ]]; then
