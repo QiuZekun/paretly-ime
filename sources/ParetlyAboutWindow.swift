@@ -62,21 +62,21 @@ struct ParetlyAboutContent: View {
           .accessibilityIdentifier("ParetlyAboutVersion")
           .accessibilityLabel(Text(identity.versionLine))
       }
-      Text(identity.summary)
+      Text(NSLocalizedString(identity.summary, comment: "About"))
         .font(.body)
         .multilineTextAlignment(.center)
         .frame(maxWidth: 380)
       VStack(alignment: .leading, spacing: 6) {
-        Text(NSLocalizedString("Credits", comment: "Settings"))
+        Text(NSLocalizedString("Credits", comment: "About"))
           .font(.headline)
-        Text(identity.squirrel)
-        Text(identity.librime)
-        Text(identity.dictionary)
+        Link(identity.squirrel, destination: identity.squirrelURL)
+        Link(identity.librime, destination: identity.librimeURL)
+        Link(identity.dictionary, destination: identity.dictionaryURL)
       }
       .frame(maxWidth: 380, alignment: .leading)
-      Text(identity.license)
+      Text(NSLocalizedString(identity.license, comment: "About"))
         .font(.body)
-      Text(identity.copyright)
+      Text(NSLocalizedString(identity.copyright, comment: "About"))
         .font(.body)
         .foregroundStyle(.secondary)
       VStack(alignment: .leading, spacing: 4) {

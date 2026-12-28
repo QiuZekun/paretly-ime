@@ -52,10 +52,12 @@ final class SquirrelInstaller {
     return status == noErr
   }
 
-  /// Enables every requested mode. When `modes` is empty and the user already
-  /// enabled a subset, that subset is enabled again (a crash or bundle
-  /// replacement can leave a mode "enabled" but not selectable). When nothing
-  /// is enabled, both Hans and Hant are enabled.
+  /// Enables requested modes, or repairs already-enabled modes when a bundle
+  /// replacement leaves them enabled in TIS but missing from the input menu.
+  /// When the user already enabled a subset (for example Hans only, with Hant
+  /// turned off), only `already` is re-enabled so an upgrade does not turn a
+  /// disabled mode back on. When nothing is enabled, requested modes (or all
+  /// modes when `modes` is empty) are enabled.
   @discardableResult
   func enable(modes: [InputMode] = []) -> Bool {
     guard assertConsoleUser(action: "enable") else { return false }
@@ -64,7 +66,11 @@ final class SquirrelInstaller {
       return true
     }
     let already = enabledModes()
-    let modesToEnable = modes.isEmpty ? (already.isEmpty ? InputMode.allCases : already) : modes
+    let chosenIDs = ParetlyInputInstall.modesToEnable(
+      requested: modes.map(\.rawValue),
+      alreadyEnabled: already.map(\.rawValue)
+    )
+    let modesToEnable = chosenIDs.compactMap(InputMode.init(rawValue:))
     _ = enableParent()
     var enabledAll = true
     for mode in modesToEnable {
@@ -126,18 +132,14 @@ final class SquirrelInstaller {
   }
 
   func enabledModes() -> [InputMode] {
-    var enabledModes = Set<InputMode>()
-    for mode in InputMode.allCases {
-      guard let inputSource = inputSources[mode.rawValue] else { continue }
-      if getBool(for: inputSource, key: kTISPropertyInputSourceIsEnabled) == true {
-        enabledModes.insert(mode)
-      }
+    InputMode.allCases.filter { mode in
+      guard let inputSource = inputSources[mode.rawValue] else { return false }
+      return getBool(for: inputSource, key: kTISPropertyInputSourceIsEnabled) == true
     }
-    return Array(enabledModes)
   }
 
   private func modeStates() -> [ParetlyInputModeState] {
-    (ParetlyInputSource.modes + [ParetlyInputSource.bundleIdentifier]).map { id in
+    ParetlyInputSource.modes.map { id in
       guard let source = inputSources[id] else {
         return ParetlyInputModeState(id: id, registered: false, enabled: false, selectable: false)
       }

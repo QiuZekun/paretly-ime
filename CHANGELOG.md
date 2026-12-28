@@ -1,33 +1,26 @@
-## Unreleased
+<a name="v0.1.0"></a>
+## v0.1.0 (2026-12-28)
+
+Paretly 的第一个正式版本。基于鼠须管（Squirrel）1.1.2，改名、换上雾凇拼音，并带上未签名、未公证的通用安装包 `Paretly-unsigned.pkg`（公证需要付费的 Apple Developer 账号）。
+
+### 主要功能更新 | Major Updates
+- 产品名为 Paretly，输入法标识 `com.qiuzekun.inputmethod.Paretly`，安装到 `/Library/Input Methods/Paretly.app` 并部署 `/Applications/Paretly.app` 启动器
+- 默认方案是雾凇拼音（rime-ice `2026.06.30`，`6810e8916d160498620a16fef2135956fecbd485`）
+- 设置窗口为固定大小（800×760）的单页分组表单：全宽浅色/深色外观切换（深色默认原创配色「简约黑」`clean_black`，浅色默认 `native`）、只读深浅配色摘要、全部配色卡片与候选窗实时预览并排、候选窗排版与字号滑块、软件更新；顶部提供实时试用框和合并后的「应用并部署」按钮，仅将改过的键差异写进 `~/Library/Rime/paretly.custom.yaml` 并在进程内重新部署
 
 ### 关于与候选窗 | About and candidates
-- 关于窗口修复了 SwiftUI 滚动视图塌缩和激活策略切换期间被收起的问题，现在固定 460×540 尺寸并在指针所在屏幕居中显示完整版本、构建号、短提交哈希与致谢信息
+- 关于窗口固定 460×540 尺寸，在指针所在屏幕居中显示完整版本、构建号、短提交哈希、完整三语（英/简/繁）本地化文案，以及 Squirrel、librime、雾凇拼音和本仓库的可点击链接；修复了 SwiftUI 滚动视图塌缩和激活策略切换期间被收起的问题
 - 在 Typora 这类 Electron 应用里，当客户端返回零值、NaN 或落在窗口外的光标矩形时，候选窗改用上一次当前屏有效位置或鼠标/前台窗口所在屏幕兜底；关闭设置窗口时无条件解除候选窗父子挂载
 - 候选窗彻底移除未启用的 HUD 背景板与矩形阴影，圆角边缘保持透明无方形外框；设置页顶部试用框改为无系统方形边框的圆角输入框，并在部署后自动重建会话恢复候选窗
 
 ### 设置与更新 | Settings and updates
-- 打开设置时 Dock 里只有输入法一个图标，并挂载设置菜单栏（`⌘Q` 仅关闭设置窗口，不终止输入法进程）。启动器设了 `LSUIElement`，输入法已在运行时直接通知前置并退出，安装脚本用 `lsregister -f` 刷新 Launch Services 缓存
-- 设置窗口为固定大小（800×760）的单页分组表单：全宽浅色/深色外观切换、只读深浅配色摘要、全部配色卡片与候选窗实时预览并排、候选窗排版与字号滑块、软件更新；顶部提供实时试用框和合并后的「应用并部署」按钮
-- 应用内更新检查支持正式版与「接收测试版（Beta）」双通道（测试版构建默认开启，正式版默认关闭）。有更新时点击「下载更新」会将 `Paretly-unsigned.pkg` 下载至「下载」目录、校验大小与 SHA-256、清除隔离属性并在访达高亮、用「安装器」打开由用户手动完成原地安装
+- 打开设置、关于或更新进度窗口时 Dock 里只有输入法一个图标，并挂载设置菜单栏（`⌘Q` 仅关闭窗口，不终止输入法进程）。启动器设了 `LSUIElement`，输入法已在运行时直接通知前置并退出，安装脚本用 `lsregister -f` 刷新 Launch Services 缓存
+- 应用内更新检查支持正式版与「接收测试版（Beta）」双通道（测试版构建默认开启，正式版默认关闭；关闭后可从同核心版本 Beta 迁移至正式版）。有更新时点击「下载更新」会在后台校验文件大小与 `.sha256` 摘要（支持取消）、安全写入「下载」目录（不覆盖同名目录或符号链接）并清除隔离属性，再在访达高亮并交由系统「安装器」打开
 
 ### 安装与构建 | Install and build
-- Objective-C 运行时类名全面去 Squirrel 化，Paretly 可与鼠须管并存且互不覆盖输入源；原地升级时已存在的输入源不再重复调用 `TISRegisterInputSource`（避免重复项与启用弹窗），对失效源按需调用 `TISEnableInputSource` 恢复菜单栏可选状态
-- CI 构件和 GitHub Release 直接发布未签名 `Paretly-unsigned.pkg` 及 `.sha256`（不再套 DMG）。每次构建的 `CFBundleVersion` 和包版本为 `github.run_number`，推送到 `main` 自动发布 `beta-<运行号>` 预发布（仅保留最近 5 个），推送 `v*` 标签发布正式 Release
-
-<a name="v0.1.0"></a>
-## v0.1.0 (2026-11-12)
-
-Paretly 的第一个版本。基于鼠须管（Squirrel）1.1.2，改名、换上雾凇拼音，并带上未签名、未公证的安装包。公证需要付费的 Apple Developer 账号。
-
-### 主要功能更新 | Major Updates
-- 产品名为 Paretly，输入法标识 `com.qiuzekun.inputmethod.Paretly`，安装到 `/Library/Input Methods/Paretly.app`
-- 默认方案是雾凇拼音（rime-ice `2026.06.30`，`6810e8916d160498620a16fef2135956fecbd485`）
-- 输入法菜单可以打开「设置…」。深色默认配色是简约黑（`clean_black`），浅色默认仍是 `native`
-- 「应用并部署」把改过的键差异写进 `~/Library/Rime/paretly.custom.yaml` 并在进程内重新部署
-
-### 构建 | Build
-- 未签名安装包 `Paretly-unsigned.pkg`（双击安装；Gatekeeper 拦截时右键「打开」，或到系统设置 > 隐私与安全性点「仍要打开」；装好后注销再登录，或在键盘 > 输入法里添加 Paretly）
-- 推送标签 `v*`（例如 `v0.1.0`）时，沿用原来的 macOS 任务构建，把 `CFBundleShortVersionString` 设成标签去掉 `v` 之后的版本号，再用 `GITHUB_TOKEN` 发布 GitHub Release，附上 pkg 和 `.sha256`，说明由 GitHub 自动生成
+- 未签名安装包 `Paretly-unsigned.pkg`（双击安装；Gatekeeper 拦截时右键「打开」，或到系统设置 > 隐私与安全性点「仍要打开」；安装脚本在当前登录用户的图形会话里自动注册并启用输入法，无需注销，也可在系统设置 > 键盘 > 输入法里添加 Paretly）
+- Objective-C 运行时类名全面去 Squirrel 化，Paretly 可与鼠须管并存且互不覆盖输入源；原地升级时已存在的输入源不再重复调用 `TISRegisterInputSource`（避免重复项与启用弹窗），保留用户主动关闭的繁体模式，对失效源按需调用 `TISEnableInputSource` 恢复菜单栏可选状态
+- CI 构件和 GitHub Release 直接发布未签名 `Paretly-unsigned.pkg` 及仅含文件名的 `.sha256`（不再套 DMG）。每次构建的 `CFBundleVersion` 和包版本为 `github.run_number`，推送到 `main` 自动发布 `beta-<运行号>` 预发布（仅保留最近 5 个），推送标签 `v*`（例如 `v0.1.0`）时将 `CFBundleShortVersionString` 设成标签去掉 `v` 之后的版本号，再用 `GITHUB_TOKEN` 发布正式 GitHub Release（说明由 GitHub 自动生成）
 
 鼠须管 1.1.2 及更早的更新记录留在下面。
 
