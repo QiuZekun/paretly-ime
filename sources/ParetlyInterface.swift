@@ -37,6 +37,21 @@ struct ParetlyInputModeState: Equatable {
   var registered: Bool
   var enabled: Bool
   var selectable: Bool
+  var selected: Bool = false
+}
+
+/// How `InputSource.select(mode:)` handles a selection request without
+/// re-enabling a mode the user intentionally turned off.
+enum ParetlyInputSelectAction: Equatable {
+  /// The target (or another already-enabled Paretly mode) is already active.
+  case keepSelected(String)
+  /// Select an already-enabled mode without enabling any disabled mode.
+  case select(String)
+  /// No Paretly mode is enabled at all (`already.isEmpty`): enable and select target.
+  case enableAndSelect(String)
+  /// Another Paretly mode is enabled in TIS (not target) but stale (`!selectable`):
+  /// repair already-enabled modes only (never enabling target) and select it.
+  case repairExistingAndSelect(String)
 }
 
 /// What an install may do to the input source.
@@ -92,7 +107,8 @@ enum ParetlyInputInstall {
   /// subset of modes enabled (for example Hans only, with Hant turned off),
   /// only `alreadyEnabled` is re-enabled during an all-modes upgrade so
   /// disabled modes stay off, unless the caller explicitly requested a specific
-  /// subset of modes (such as `--enable-input-source ...Hant` or `select(.hant)`).
+  /// subset of modes (such as `--enable-input-source ...Hant`, or `select` when
+  /// no Paretly mode is enabled yet).
   static func modesToEnable(
     requested: [String],
     alreadyEnabled: [String],
@@ -109,6 +125,40 @@ enum ParetlyInputInstall {
       return requested
     }
     return allModes
+  }
+
+  /// Decides how `InputSource.select(mode:)` handles `target` (for example,
+  /// `postinstall`'s `--select-input-source ...Hans`).
+  /// - When `target` is already enabled, keep it if already selected and
+  ///   selectable, otherwise select `target`.
+  /// - When `target` is disabled, if another Paretly mode is already enabled
+  ///   and selectable (e.g. a Hant-only user), never enable `target`: keep the
+  ///   currently selected Paretly mode if any, otherwise select that enabled mode.
+  /// - Only when no Paretly mode is enabled (`already.isEmpty`) does selection
+  ///   enable `target` and select it.
+  static func selectAction(
+    target: String,
+    modes: [ParetlyInputModeState]
+  ) -> ParetlyInputSelectAction {
+    if let targetState = modes.first(where: { $0.id == target && $0.registered }),
+       targetState.enabled {
+      if targetState.selectable && targetState.selected {
+        return .keepSelected(target)
+      }
+      return .select(target)
+    }
+    let enabledPresent = modes.filter { $0.registered && $0.enabled }
+    let selectableEnabled = enabledPresent.filter(\.selectable)
+    if !selectableEnabled.isEmpty {
+      if let active = selectableEnabled.first(where: \.selected) {
+        return .keepSelected(active.id)
+      }
+      return .select(selectableEnabled[0].id)
+    }
+    if let staleExisting = enabledPresent.first {
+      return .repairExistingAndSelect(staleExisting.id)
+    }
+    return .enableAndSelect(target)
   }
 }
 

@@ -94,30 +94,47 @@ final class SquirrelInstaller {
   func select(mode: InputMode? = nil) -> Bool {
     guard assertConsoleUser(action: "select") else { return false }
     let modeToSelect = mode ?? .primary
-    if !enabledModes().contains(modeToSelect) {
-      _ = enable(modes: [modeToSelect])
+    let targetID: String
+    switch ParetlyInputInstall.selectAction(target: modeToSelect.rawValue, modes: modeStates()) {
+    case .keepSelected(let currentID):
+      print("Already selected \(currentID)")
+      return true
+    case .select(let existingID):
+      targetID = existingID
+    case .enableAndSelect(let idToEnable):
+      if let modeToEnable = InputMode(rawValue: idToEnable) {
+        _ = enable(modes: [modeToEnable])
+      }
+      targetID = idToEnable
+    case .repairExistingAndSelect(let existingID):
+      _ = enable()
+      targetID = existingID
     }
-    guard let inputSource = inputSources[modeToSelect.rawValue] else {
-      print("Input source not found: \(modeToSelect.rawValue)")
+    return selectSource(id: targetID)
+  }
+
+  private func selectSource(id: String) -> Bool {
+    guard let inputSource = inputSources[id] else {
+      print("Input source not found: \(id)")
       return false
     }
     let enabled = getBool(for: inputSource, key: kTISPropertyInputSourceIsEnabled) ?? false
     let selectable = getBool(for: inputSource, key: kTISPropertyInputSourceIsSelectCapable) ?? false
     let selected = getBool(for: inputSource, key: kTISPropertyInputSourceIsSelected) ?? false
     if !enabled {
-      print("Cannot select \(modeToSelect.rawValue): not enabled")
+      print("Cannot select \(id): not enabled")
       return false
     }
     if !selectable {
-      print("Cannot select \(modeToSelect.rawValue): not selectable")
+      print("Cannot select \(id): not selectable")
       return false
     }
     if selected {
-      print("Already selected \(modeToSelect.rawValue)")
+      print("Already selected \(id)")
       return true
     }
     let error = TISSelectInputSource(inputSource)
-    print("Selection \(error == noErr ? "succeeds" : "fails (\(error))") for input source: \(modeToSelect.rawValue)")
+    print("Selection \(error == noErr ? "succeeds" : "fails (\(error))") for input source: \(id)")
     return error == noErr
   }
 
@@ -150,13 +167,14 @@ final class SquirrelInstaller {
   private func modeStates() -> [ParetlyInputModeState] {
     ParetlyInputSource.modes.map { id in
       guard let source = inputSources[id] else {
-        return ParetlyInputModeState(id: id, registered: false, enabled: false, selectable: false)
+        return ParetlyInputModeState(id: id, registered: false, enabled: false, selectable: false, selected: false)
       }
       return ParetlyInputModeState(
         id: id,
         registered: true,
         enabled: getBool(for: source, key: kTISPropertyInputSourceIsEnabled) ?? false,
-        selectable: getBool(for: source, key: kTISPropertyInputSourceIsSelectCapable) ?? false
+        selectable: getBool(for: source, key: kTISPropertyInputSourceIsSelectCapable) ?? false,
+        selected: getBool(for: source, key: kTISPropertyInputSourceIsSelected) ?? false
       )
     }
   }

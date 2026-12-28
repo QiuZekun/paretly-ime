@@ -293,6 +293,170 @@ final class ParetlyInputSourceTests: XCTestCase {
     XCTAssertTrue(readme.contains("preserves your existing mode toggles without re-enabling a mode you turned off"))
   }
 
+  func testSelectPreservesHantOnlyUsersWhileKeepingSingleModeEnableAndFreshInstall() throws {
+    let hans = ParetlyInputSource.modeHans
+    let hant = ParetlyInputSource.modeHant
+
+    struct SimulatedTIS {
+      var parentEnabled: Bool
+      var modes: [ParetlyInputModeState]
+
+      mutating func register() {
+        switch ParetlyInputInstall.action(modes: modes, parentEnabled: parentEnabled) {
+        case .enableWithoutRegister, .leaveAlone:
+          return
+        case .registerAndEnable:
+          for index in modes.indices {
+            modes[index].registered = true
+          }
+        }
+      }
+
+      mutating func enable(requested: [String] = []) {
+        if ParetlyInputInstall.action(
+          modes: modes,
+          parentEnabled: parentEnabled,
+          requestedModes: requested
+        ) == .leaveAlone {
+          return
+        }
+        let alreadyEnabled = modes.filter(\.enabled).map(\.id)
+        let chosen = ParetlyInputInstall.modesToEnable(
+          requested: requested,
+          alreadyEnabled: alreadyEnabled
+        )
+        parentEnabled = true
+        for id in chosen {
+          if let index = modes.firstIndex(where: { $0.id == id && $0.registered }) {
+            modes[index].enabled = true
+            modes[index].selectable = true
+          }
+        }
+      }
+
+      @discardableResult
+      mutating func select(target: String = ParetlyInputSource.modeHans) -> Bool {
+        let targetID: String
+        switch ParetlyInputInstall.selectAction(target: target, modes: modes) {
+        case .keepSelected:
+          return true
+        case .select(let existingID):
+          targetID = existingID
+        case .enableAndSelect(let idToEnable):
+          enable(requested: [idToEnable])
+          targetID = idToEnable
+        case .repairExistingAndSelect(let existingID):
+          enable()
+          targetID = existingID
+        }
+        guard let index = modes.firstIndex(where: { $0.id == targetID && $0.registered }),
+              modes[index].enabled,
+              modes[index].selectable else {
+          return false
+        }
+        for idx in modes.indices {
+          modes[idx].selected = (idx == index)
+        }
+        return true
+      }
+    }
+
+    // 1. Only Hant enabled & currently selected -> full postinstall flow
+    // (register + enable(Hans, Hant) + select(Hans)) must NOT re-enable Hans and must keep Hant selected.
+    var hantOnlySelected = SimulatedTIS(
+      parentEnabled: true,
+      modes: [
+        ParetlyInputModeState(id: hans, registered: true, enabled: false, selectable: false, selected: false),
+        ParetlyInputModeState(id: hant, registered: true, enabled: true, selectable: true, selected: true)
+      ]
+    )
+    XCTAssertEqual(
+      ParetlyInputInstall.selectAction(target: hans, modes: hantOnlySelected.modes),
+      .keepSelected(hant)
+    )
+    hantOnlySelected.register()
+    hantOnlySelected.enable(requested: ParetlyInputSource.modes)
+    XCTAssertTrue(hantOnlySelected.select(target: hans))
+    XCTAssertFalse(hantOnlySelected.modes[0].enabled, "Hans must remain disabled for Hant-only user")
+    XCTAssertFalse(hantOnlySelected.modes[0].selected, "Hans must not be selected")
+    XCTAssertTrue(hantOnlySelected.modes[1].enabled)
+    XCTAssertTrue(hantOnlySelected.modes[1].selected, "Hant must stay selected")
+
+    // 2. Only Hant enabled, current input source is English (neither Paretly mode selected) ->
+    // postinstall must NOT re-enable Hans and selects already-enabled Hant.
+    var hantOnlyOnEnglish = SimulatedTIS(
+      parentEnabled: true,
+      modes: [
+        ParetlyInputModeState(id: hans, registered: true, enabled: false, selectable: false, selected: false),
+        ParetlyInputModeState(id: hant, registered: true, enabled: true, selectable: true, selected: false)
+      ]
+    )
+    XCTAssertEqual(
+      ParetlyInputInstall.selectAction(target: hans, modes: hantOnlyOnEnglish.modes),
+      .select(hant)
+    )
+    hantOnlyOnEnglish.register()
+    hantOnlyOnEnglish.enable(requested: ParetlyInputSource.modes)
+    XCTAssertTrue(hantOnlyOnEnglish.select(target: hans))
+    XCTAssertFalse(hantOnlyOnEnglish.modes[0].enabled, "Hans must never be re-enabled when Hant is already enabled")
+    XCTAssertFalse(hantOnlyOnEnglish.modes[0].selected)
+    XCTAssertTrue(hantOnlyOnEnglish.modes[1].enabled)
+    XCTAssertTrue(hantOnlyOnEnglish.modes[1].selected)
+
+    // 3. Only Hans enabled -> explicit `--enable-input-source Hant` still enables Hant cleanly.
+    var hansOnly = SimulatedTIS(
+      parentEnabled: true,
+      modes: [
+        ParetlyInputModeState(id: hans, registered: true, enabled: true, selectable: true, selected: true),
+        ParetlyInputModeState(id: hant, registered: true, enabled: false, selectable: false, selected: false)
+      ]
+    )
+    hansOnly.enable(requested: [hant])
+    XCTAssertTrue(hansOnly.modes[0].enabled)
+    XCTAssertTrue(hansOnly.modes[1].enabled, "Explicit single-mode --enable-input-source Hant must still enable Hant")
+    XCTAssertTrue(hansOnly.modes[1].selectable)
+
+    // 4. Fresh install empty state (unregistered, and registered-all-disabled) -> enables and selects Hans.
+    var freshInstall = SimulatedTIS(
+      parentEnabled: false,
+      modes: [
+        ParetlyInputModeState(id: hans, registered: false, enabled: false, selectable: false, selected: false),
+        ParetlyInputModeState(id: hant, registered: false, enabled: false, selectable: false, selected: false)
+      ]
+    )
+    freshInstall.register()
+    freshInstall.enable(requested: ParetlyInputSource.modes)
+    XCTAssertTrue(freshInstall.select(target: hans))
+    XCTAssertTrue(freshInstall.parentEnabled)
+    XCTAssertTrue(freshInstall.modes[0].enabled)
+    XCTAssertTrue(freshInstall.modes[1].enabled)
+    XCTAssertTrue(freshInstall.modes[0].selected)
+    XCTAssertFalse(freshInstall.modes[1].selected)
+
+    var allDisabled = SimulatedTIS(
+      parentEnabled: false,
+      modes: [
+        ParetlyInputModeState(id: hans, registered: true, enabled: false, selectable: false, selected: false),
+        ParetlyInputModeState(id: hant, registered: true, enabled: false, selectable: false, selected: false)
+      ]
+    )
+    XCTAssertEqual(
+      ParetlyInputInstall.selectAction(target: hans, modes: allDisabled.modes),
+      .enableAndSelect(hans)
+    )
+    XCTAssertTrue(allDisabled.select(target: hans))
+    XCTAssertTrue(allDisabled.parentEnabled)
+    XCTAssertTrue(allDisabled.modes[0].enabled)
+    XCTAssertTrue(allDisabled.modes[0].selected)
+    XCTAssertFalse(allDisabled.modes[1].enabled)
+
+    // Verify InputSource.swift delegates select(mode:) through ParetlyInputInstall.selectAction
+    // rather than unconditionally calling enable(modes: [modeToSelect]).
+    let installer = try text("sources/InputSource.swift")
+    XCTAssertTrue(installer.contains("ParetlyInputInstall.selectAction"))
+    XCTAssertFalse(installer.contains("if !enabledModes().contains(modeToSelect)"))
+  }
+
   func testUpdateDownloadsThePackageInsteadOfInstallingIt() throws {
     XCTAssertEqual(ParetlyManualUpdate.handoff(), .revealAndOpen)
     let source = try text("sources/ParetlyUpdateController.swift")

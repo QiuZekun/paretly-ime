@@ -599,6 +599,127 @@ final class ParetlyThemeSettingsTests: XCTestCase {
     XCTAssertEqual(ParetlyThemeDocument.patchedStyleKeys(in: rendered), [.fontPoint])
   }
 
+  func testMultilineQuotedScalarsAndMultilineFlowCollectionsAreProtectedFromOverwrite() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("paretly-multiline-protect-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let bundledURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("data/paretly.yaml")
+    let customURL = directory.appendingPathComponent(ParetlyThemeDocument.customFileName)
+    let backupURL = directory.appendingPathComponent(ParetlyThemeDocument.customBackupFileName)
+    let edits: [String: PatchEdit] = ["style/font_point": .set(.int(20))]
+
+    let multilineDoubleQuoted = """
+    patch:
+      style/candidate_format: "[label]. [candidate]
+        style/font_point: 17"
+      app_options/com.example/ascii_mode: true
+    """
+    let multilineDoubleQuotedEscapedEnd = #"""
+    patch:
+      style/candidate_format: "[label] \\\" # still inside quote
+        style/font_point: 17"
+      app_options/com.example/ascii_mode: true
+    """#
+    let multilineDoubleQuotedLineContinuation = #"""
+    patch:
+      style/candidate_format: "[label]. [candidate] \
+        style/font_point: 17"
+      app_options/com.example/ascii_mode: true
+    """#
+    let multilineSingleQuoted = """
+    patch:
+      style/candidate_format: '[label]. ''[candidate]''
+        style/font_point: 17'
+      app_options/com.example/ascii_mode: true
+    """
+    let multilineFlowMap = """
+    patch:
+      app_options: {
+        com.example: { ascii_mode: true },
+        style/font_point: 17
+      }
+    """
+    let multilineFlowSequence = """
+    patch:
+      schema_list: [
+        { schema: rime_ice },
+        { schema: luna_pinyin }
+      ]
+      style/font_point: 17
+    """
+
+    for sample in [
+      multilineDoubleQuoted,
+      multilineDoubleQuotedEscapedEnd,
+      multilineDoubleQuotedLineContinuation,
+      multilineSingleQuoted,
+      multilineFlowMap,
+      multilineFlowSequence
+    ] {
+      XCTAssertNil(ParetlyThemeDocument.applyEdits(original: sample, edits: edits))
+      XCTAssertThrowsError(try ParetlyThemeDocument.applyEditsValidated(original: sample, edits: edits)) { error in
+        guard case .unsupportedCustomYAML = error as? ThemeDocumentError else {
+          XCTFail("Expected ThemeDocumentError.unsupportedCustomYAML, got \(error)")
+          return
+        }
+      }
+
+      let originalBytes = Data(sample.utf8)
+      try originalBytes.write(to: customURL, options: .atomic)
+      XCTAssertThrowsError(try ParetlyThemeDocument.writeCustomFile(edits: edits, userDirectory: directory)) { error in
+        guard case .unsupportedCustomYAML = error as? ThemeDocumentError else {
+          XCTFail("Expected ThemeDocumentError.unsupportedCustomYAML, got \(error)")
+          return
+        }
+      }
+      XCTAssertEqual(try Data(contentsOf: customURL), originalBytes)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path))
+
+      var deployCount = 0
+      let model = ParetlySettingsModel(
+        userDirectoryProvider: { directory },
+        bundledConfigURLProvider: { bundledURL },
+        deployHandler: {
+          deployCount += 1
+          return true
+        }
+      )
+      model.reload()
+      model.fontPoint = 22
+      model.applyAndDeploy()
+      XCTAssertEqual(deployCount, 0)
+      XCTAssertEqual(model.statusKind, .err)
+      XCTAssertEqual(try Data(contentsOf: customURL), originalBytes)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path))
+    }
+
+    // Single-line escaped quotes, single-line flow collections on unrelated keys,
+    // comments, and block scalars containing unclosed quotes/brackets remain editable.
+    let validSingleLine = """
+    # comment with "unclosed and 'unclosed and { and [
+    patch:
+      style/candidate_format: "a \\"quoted\\" [label] \\\\"
+      note_single: 'it''s [still] {one} line'
+      schema_list: [{ schema: rime_ice }, { schema: "luna[1]" }]
+      note_block: |
+        "unclosed quote inside block scalar
+        'unclosed single quote
+        { unclosed flow inside block scalar
+      style/font_point: 16
+    """
+    try validSingleLine.write(to: customURL, atomically: true, encoding: .utf8)
+    XCTAssertTrue(try ParetlyThemeDocument.writeCustomFile(edits: edits, userDirectory: directory))
+    let updated = try String(contentsOf: customURL, encoding: .utf8)
+    XCTAssertTrue(updated.contains("style/font_point: 20"))
+    XCTAssertTrue(updated.contains(#"style/candidate_format: "a \"quoted\" [label] \\""#))
+    XCTAssertTrue(updated.contains("note_single: 'it''s [still] {one} line'"))
+  }
+
   func testSettingsModelAppliesAndRestoresAcrossAll22BuiltInThemes() throws {
     let bundledURL = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent()
@@ -647,14 +768,8 @@ final class ParetlyThemeSettingsTests: XCTestCase {
       XCTAssertEqual(model.statusText, NSLocalizedString("Saved and redeployed.", comment: "Settings"), scheme.id)
 
       let step1YAML = try String(contentsOf: customURL, encoding: .utf8)
-      let step1Loaded = ParetlyThemeDocument.load(bundledYAML: bundled, customYAML: step1YAML)
       let step1Overrides = ParetlyThemeDocument.patchedStyleKeys(inUserDirectory: directory)
-      let step1Scheme = try XCTUnwrap(step1Loaded.schemes.first { $0.id == scheme.id })
-      let step1Config = GenericSchemeThemeConfig(
-        lightScheme: step1Scheme,
-        darkScheme: step1Scheme,
-        effective: step1Loaded.effective
-      )
+      let step1Config = MergedYAMLThemeConfig(bundledYAML: bundled, customYAML: step1YAML)
       for dark in [false, true] {
         let theme = SquirrelTheme()
         theme.load(config: step1Config, dark: dark, userStyleOverrides: step1Overrides)
@@ -664,10 +779,10 @@ final class ParetlyThemeSettingsTests: XCTestCase {
         XCTAssertEqual(theme.cornerRadius, 14, accuracy: 0.01, "\(scheme.id) corner 14")
       }
 
-      // 2. Restore stacked / 16 / 13 / 7 (global baseline metrics).
+      // 2. Restore 16 / 13 / 7 (global baseline metrics) after stacked / 23 / 19 / 14.
       // Horizontal schemes define linear and custom label/corner/font metrics,
-      // so conflicting keys must remain `.set` in paretly.custom.yaml instead of `.remove`!
-      model.candidateListLayout = "stacked"
+      // while vertical schemes remove style/label_font_point from paretly.custom.yaml
+      // and rely on bundled data/paretly.yaml explicitly defining label_font_point: 13.
       model.fontPoint = 16
       model.labelFontPoint = 13
       model.cornerRadius = 7
@@ -675,22 +790,19 @@ final class ParetlyThemeSettingsTests: XCTestCase {
       XCTAssertEqual(model.statusKind, .ok, scheme.id)
 
       let step2YAML = readOptionalText(customURL)
-      let step2Loaded = ParetlyThemeDocument.load(bundledYAML: bundled, customYAML: step2YAML)
       let step2Overrides = ParetlyThemeDocument.patchedStyleKeys(inUserDirectory: directory)
       if horizontalIDs.contains(scheme.id) {
         XCTAssertTrue(step2Overrides.contains(.candidateListLayout), "\(scheme.id) must keep stacked patch")
         XCTAssertTrue(step2Overrides.contains(.labelFontPoint), "\(scheme.id) must keep 13pt label patch")
         XCTAssertTrue(step2Overrides.contains(.cornerRadius), "\(scheme.id) must keep 7pt corner patch")
+      } else {
+        XCTAssertFalse(step2Overrides.contains(.labelFontPoint), "\(scheme.id) removes redundant label_font_point patch")
       }
       if scheme.id == "dust" {
         XCTAssertTrue(step2Overrides.contains(.fontPoint), "dust defines font_point 14 so 16 must stay patched")
       }
-      let step2Scheme = try XCTUnwrap(step2Loaded.schemes.first { $0.id == scheme.id })
-      let step2Config = GenericSchemeThemeConfig(
-        lightScheme: step2Scheme,
-        darkScheme: step2Scheme,
-        effective: step2Loaded.effective
-      )
+      let step2Config = MergedYAMLThemeConfig(bundledYAML: bundled, customYAML: step2YAML)
+      XCTAssertEqual(step2Config.getDouble("style/label_font_point"), 13, "\(scheme.id) merged YAML must resolve label_font_point: 13")
       for dark in [false, true] {
         let theme = SquirrelTheme()
         theme.load(config: step2Config, dark: dark, userStyleOverrides: step2Overrides)
@@ -700,6 +812,13 @@ final class ParetlyThemeSettingsTests: XCTestCase {
         XCTAssertEqual(theme.cornerRadius, 7, accuracy: 0.01, "\(scheme.id) restored corner 7")
       }
     }
+
+    // Verify MergedYAMLThemeConfig returns nil (never ThemeSettings.fallback) when YAML omits label_font_point,
+    // and shipped data/paretly.yaml explicitly defines style/label_font_point: 13.
+    let missingLabelConfig = MergedYAMLThemeConfig(bundledYAML: bundledFixture, customYAML: nil)
+    XCTAssertNil(missingLabelConfig.getDouble("style/label_font_point"))
+    let shippedDefaultConfig = MergedYAMLThemeConfig(bundledYAML: bundled, customYAML: nil)
+    XCTAssertEqual(shippedDefaultConfig.getDouble("style/label_font_point"), 13)
 
     // 3. Fresh directory with default light=native, dark=clean_black: explicitly setting
     // stacked / 13 / 7 on first open must write .set patches that override clean_black.
@@ -748,9 +867,7 @@ final class ParetlyThemeSettingsTests: XCTestCase {
     )
     XCTAssertEqual(ParetlyThemeDocument.patchedStyleKeys(in: customYAML), overrides)
 
-    let loaded = ParetlyThemeDocument.load(bundledYAML: bundled, customYAML: customYAML)
-    let cleanBlack = try XCTUnwrap(loaded.schemes.first { $0.id == "clean_black" })
-    let config = PatchedCleanBlackThemeConfig(scheme: cleanBlack, effective: loaded.effective)
+    let config = MergedYAMLThemeConfig(bundledYAML: bundled, customYAML: customYAML)
 
     // Without user overrides, clean_black's preset defaults apply out of the box.
     let defaultDarkTheme = SquirrelTheme()
@@ -774,58 +891,34 @@ final class ParetlyThemeSettingsTests: XCTestCase {
     panel.load(config: config, forDarkMode: false, userStyleOverrides: overrides)
     XCTAssertFalse(panel.linear)
   }
-}
 
-private struct PatchedCleanBlackThemeConfig: SquirrelThemeConfig {
-  let scheme: ThemeScheme
-  let effective: ThemeSettings
+  func testBundledLabelFontPointDefaultAndMissingKeyRealisticMock() throws {
+    // 1. When YAML omits style/label_font_point, MergedYAMLThemeConfig returns nil
+    // (never masking the missing key with ThemeSettings.fallback.labelFontPoint == 13),
+    // and SquirrelTheme falls back to font_point (16).
+    let withoutLabelKey = MergedYAMLThemeConfig(bundledYAML: bundledFixture, customYAML: nil)
+    XCTAssertNil(withoutLabelKey.getDouble("style/label_font_point"))
+    let unmaskedTheme = SquirrelTheme()
+    unmaskedTheme.load(config: withoutLabelKey, dark: false)
+    XCTAssertEqual(unmaskedTheme.font.pointSize, 16, accuracy: 0.01)
+    XCTAssertEqual(unmaskedTheme.labelFont.pointSize, 16, accuracy: 0.01)
 
-  func getBool(_ option: String) -> Bool? { nil }
+    // 2. Shipped data/paretly.yaml explicitly defines global style/label_font_point: 13
+    // while keeping preset_color_schemes/clean_black/label_font_point: 12 untouched.
+    let bundledURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("data/paretly.yaml")
+    let bundled = try String(contentsOf: bundledURL, encoding: .utf8)
+    let shippedConfig = MergedYAMLThemeConfig(bundledYAML: bundled, customYAML: nil)
+    XCTAssertEqual(shippedConfig.getDouble("style/label_font_point"), 13)
+    XCTAssertEqual(shippedConfig.getDouble("preset_color_schemes/clean_black/label_font_point"), 12)
 
-  func getDouble(_ option: String) -> CGFloat? {
-    switch option {
-    case "style/font_point":
-      return CGFloat(effective.fontPoint)
-    case "style/label_font_point":
-      return CGFloat(effective.labelFontPoint)
-    case "style/corner_radius":
-      return CGFloat(effective.cornerRadius)
-    default:
-      let prefix = "preset_color_schemes/\(scheme.id)/"
-      guard option.hasPrefix(prefix) else { return nil }
-      let field = String(option.dropFirst(prefix.count))
-      switch scheme.fields[field] {
-      case .int(let value):
-        return CGFloat(value)
-      case .double(let value):
-        return CGFloat(value)
-      default:
-        return nil
-      }
-    }
-  }
-
-  func getString(_ option: String) -> String? {
-    switch option {
-    case "style/color_scheme":
-      return effective.colorScheme
-    case "style/color_scheme_dark":
-      return "clean_black"
-    case "style/candidate_list_layout":
-      return effective.candidateListLayout
-    default:
-      let prefix = "preset_color_schemes/\(scheme.id)/"
-      guard option.hasPrefix(prefix) else { return nil }
-      let field = String(option.dropFirst(prefix.count))
-      if case .string(let value) = scheme.fields[field] {
-        return value
-      }
-      return nil
-    }
-  }
-
-  func getColor(_ option: String, inSpace colorSpace: SquirrelTheme.RimeColorSpace) -> NSColor? {
-    nil
+    let defaultLight = SquirrelTheme()
+    defaultLight.load(config: shippedConfig, dark: false)
+    XCTAssertEqual(defaultLight.font.pointSize, 16, accuracy: 0.01)
+    XCTAssertEqual(defaultLight.labelFont.pointSize, 13, accuracy: 0.01)
+    XCTAssertEqual(defaultLight.cornerRadius, 7, accuracy: 0.01)
   }
 }
 
@@ -833,59 +926,65 @@ private func readOptionalText(_ url: URL) -> String? {
   try? String(contentsOf: url, encoding: .utf8)
 }
 
-private struct GenericSchemeThemeConfig: SquirrelThemeConfig {
-  let lightScheme: ThemeScheme
-  let darkScheme: ThemeScheme
-  let effective: ThemeSettings
+/// Realistic `SquirrelThemeConfig` backed strictly by merged `bundledYAML` +
+/// `userYAML` + `customYAML` dictionaries. Missing or null-deleted YAML keys
+/// return `nil` (just like librime's `SquirrelConfig`), never `ThemeSettings.fallback`.
+private struct MergedYAMLThemeConfig: SquirrelThemeConfig {
+  private let style: [String: YamlScalar]
+  private let schemes: [String: [String: YamlScalar]]
 
-  func getBool(_ option: String) -> Bool? { nil }
+  init(bundledYAML: String, userYAML: String? = nil, customYAML: String? = nil) {
+    let merged = ParetlyThemeDocument.mergedRawConfig(
+      bundledYAML: bundledYAML,
+      userYAML: userYAML,
+      customYAML: customYAML
+    )
+    self.style = merged.style
+    self.schemes = merged.schemes
+  }
+
+  private func scalar(for option: String) -> YamlScalar? {
+    if option.hasPrefix("style/") {
+      let key = String(option.dropFirst("style/".count))
+      return style[key]
+    }
+    if option.hasPrefix("preset_color_schemes/") {
+      let parts = option.split(separator: "/").map(String.init)
+      guard parts.count >= 3 else { return nil }
+      let schemeID = parts[1]
+      let field = parts.dropFirst(2).joined(separator: "/")
+      return schemes[schemeID]?[field]
+    }
+    return nil
+  }
+
+  func getBool(_ option: String) -> Bool? {
+    if case .bool(let value) = scalar(for: option) {
+      return value
+    }
+    return nil
+  }
 
   func getDouble(_ option: String) -> CGFloat? {
-    switch option {
-    case "style/font_point":
-      return CGFloat(effective.fontPoint)
-    case "style/label_font_point":
-      return CGFloat(effective.labelFontPoint)
-    case "style/corner_radius":
-      return CGFloat(effective.cornerRadius)
+    switch scalar(for: option) {
+    case .int(let value):
+      return CGFloat(value)
+    case .double(let value):
+      return CGFloat(value)
     default:
-      for scheme in [lightScheme, darkScheme] {
-        let prefix = "preset_color_schemes/\(scheme.id)/"
-        if option.hasPrefix(prefix) {
-          let field = String(option.dropFirst(prefix.count))
-          switch scheme.fields[field] {
-          case .int(let value):
-            return CGFloat(value)
-          case .double(let value):
-            return CGFloat(value)
-          default:
-            return nil
-          }
-        }
-      }
       return nil
     }
   }
 
   func getString(_ option: String) -> String? {
-    switch option {
-    case "style/color_scheme":
-      return lightScheme.id
-    case "style/color_scheme_dark":
-      return darkScheme.id
-    case "style/candidate_list_layout":
-      return effective.candidateListLayout
+    switch scalar(for: option) {
+    case .string(let value):
+      return value
+    case .int(let value):
+      return String(value)
+    case .double(let value):
+      return String(value)
     default:
-      for scheme in [lightScheme, darkScheme] {
-        let prefix = "preset_color_schemes/\(scheme.id)/"
-        if option.hasPrefix(prefix) {
-          let field = String(option.dropFirst(prefix.count))
-          if case .string(let value) = scheme.fields[field] {
-            return value
-          }
-          return nil
-        }
-      }
       return nil
     }
   }

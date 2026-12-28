@@ -1213,6 +1213,138 @@ final class ParetlyCaretRectTests: XCTestCase {
     XCTAssertFalse(primary.contains(resolved.rect.origin), "Must not jump back to primary screen: \(resolved.rect)")
   }
 
+  func testTiledAdjacentWindowsNeverBleedLastValidCaretOrMouseAcrossZeroGapBorder() {
+    let screens = [primary, secondary]
+    let leftWindow = NSRect(x: 800, y: 100, width: 720, height: 680)   // x: 800..<1520
+    let rightWindow = NSRect(x: 1520, y: 100, width: 720, height: 680) // x: 1520..<2240
+
+    // Real client carets reported near a window border retain edge tolerance.
+    let nearBorderClientCaret = NSRect(x: 1510, y: 420, width: 1, height: 18)
+    XCTAssertTrue(ParetlyCaretRect.isUsable(nearBorderClientCaret, screens: screens, clientWindows: [rightWindow]))
+
+    // 1. Typing near the right edge of leftWindow caches (1480, 420).
+    let typedInLeft = ParetlyCaretRect.resolve(
+      client: NSRect(x: 1480, y: 420, width: 1, height: 18),
+      screens: screens,
+      lastValid: nil,
+      mouse: NSPoint(x: 1500, y: 410),
+      clientWindows: [leftWindow, rightWindow]
+    )
+    XCTAssertEqual(typedInLeft.lastValid?.origin.x ?? -1, 1480, accuracy: 0.1)
+    XCTAssertEqual(typedInLeft.lastValid?.origin.y ?? -1, 420, accuracy: 0.1)
+
+    // 2. Focus switches to tiled rightWindow (0pt gap at x = 1520) which reports a zero caret,
+    // while mouse is still inside leftWindow at (1500, 410) (20pt left of border):
+    // Neither stale lastValid (1480, 420) nor stale mouse (1500, 410) may bleed into rightWindow!
+    let switchedWithMouseInLeft = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: typedInLeft.lastValid,
+      mouse: NSPoint(x: 1500, y: 410),
+      clientWindows: [rightWindow, leftWindow]
+    )
+    XCTAssertNil(switchedWithMouseInLeft.lastValid)
+    XCTAssertTrue(
+      rightWindow.contains(switchedWithMouseInLeft.rect.origin),
+      "Fallback anchor must sit strictly inside rightWindow: \(switchedWithMouseInLeft.rect)"
+    )
+    XCTAssertFalse(leftWindow.contains(switchedWithMouseInLeft.rect.origin))
+    XCTAssertNotEqual(switchedWithMouseInLeft.rect.origin.x, 1480, accuracy: 0.1)
+    XCTAssertNotEqual(switchedWithMouseInLeft.rect.origin.x, 1500, accuracy: 0.1)
+
+    // Even a lastValid 1pt or subpixel inside leftWindow (x = 1519 or 1519.6) must not be reused in rightWindow.
+    for nearSeamX: CGFloat in [1519, 1519.6] {
+      let edgeBleedCheck = ParetlyCaretRect.resolve(
+        client: .zero,
+        screens: screens,
+        lastValid: NSRect(x: nearSeamX, y: 420, width: 1, height: 18),
+        mouse: NSPoint(x: nearSeamX, y: 410),
+        clientWindows: [rightWindow, leftWindow]
+      )
+      XCTAssertNil(edgeBleedCheck.lastValid, "nearSeamX=\(nearSeamX)")
+      XCTAssertTrue(rightWindow.contains(edgeBleedCheck.rect.origin), "nearSeamX=\(nearSeamX)")
+    }
+
+    // 3. Once the pointer moves into rightWindow at (1650, 410), fallback adopts (1650, 410).
+    let switchedWithMouseInRight = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: typedInLeft.lastValid,
+      mouse: NSPoint(x: 1650, y: 410),
+      clientWindows: [rightWindow, leftWindow]
+    )
+    XCTAssertNil(switchedWithMouseInRight.lastValid)
+    XCTAssertEqual(switchedWithMouseInRight.rect.origin.x, 1650, accuracy: 0.1)
+    XCTAssertEqual(switchedWithMouseInRight.rect.origin.y, 410, accuracy: 0.1)
+  }
+
+  func testDualDisplayBoundaryPositionsStayStrictlyOnSecondaryScreen() {
+    let screens = [primary, secondary] // primary: 0..<800, secondary: 800..<2240
+
+    // Pure screen selection across the x = 800 display seam.
+    XCTAssertEqual(
+      SquirrelPanel.screenFrame(for: NSRect(x: 799, y: 420, width: 1, height: 18), in: screens),
+      primary
+    )
+    for boundaryX: CGFloat in [800, 801, 802] {
+      let caret = NSRect(x: boundaryX, y: 420, width: 1, height: 18)
+      XCTAssertEqual(
+        SquirrelPanel.screenFrame(for: caret, in: screens),
+        secondary,
+        "Caret at x=\(boundaryX) must select secondary screen"
+      )
+    }
+    // Outer edge where origin is 1pt past secondary.maxX (2240) still falls back via 2pt tolerance.
+    XCTAssertEqual(
+      SquirrelPanel.screenFrame(for: NSRect(x: 2241, y: 420, width: 1, height: 18), in: screens),
+      secondary
+    )
+    // Straddling bottom of secondary (origin.y = -4, height = 18) matches secondary via overlap area.
+    XCTAssertEqual(
+      SquirrelPanel.screenFrame(for: NSRect(x: 800, y: -4, width: 1, height: 18), in: screens),
+      secondary
+    )
+
+    // Real SquirrelPanel rendering at x = 800, 801, 802 must place panel.frame strictly inside secondary
+    // and never clamp back onto primary (e.g. x = 744).
+    let panel = SquirrelPanel(position: NSRect(x: 800, y: 420, width: 1, height: 18))
+    defer { panel.orderOut(nil) }
+    panel.screenFramesForTesting = screens
+    let config = RoundedBubbleConfig()
+    panel.load(config: config, forDarkMode: false)
+    panel.load(config: config, forDarkMode: true)
+
+    for boundaryX: CGFloat in [800, 801, 802] {
+      panel.position = NSRect(x: boundaryX, y: 420, width: 1, height: 18)
+      panel.update(
+        preedit: "ni",
+        selRange: NSRange(location: 0, length: 2),
+        caretPos: 2,
+        candidates: ["你", "好"],
+        comments: ["", ""],
+        labels: ["1", "2"],
+        highlighted: 0,
+        page: 0,
+        lastPage: true,
+        update: true
+      )
+      XCTAssertGreaterThanOrEqual(
+        panel.frame.minX,
+        secondary.minX,
+        "Panel at x=\(boundaryX) jumped onto primary screen: \(panel.frame)"
+      )
+      XCTAssertLessThanOrEqual(panel.frame.maxX, secondary.maxX)
+      XCTAssertTrue(
+        secondary.contains(panel.frame),
+        "Panel frame \(panel.frame) at x=\(boundaryX) must lie strictly inside secondary \(secondary)"
+      )
+      XCTAssertFalse(
+        primary.intersects(panel.frame),
+        "Panel frame \(panel.frame) at x=\(boundaryX) must not intersect primary \(primary)"
+      )
+    }
+  }
+
   func testZeroCaretStillShowsThePanelOnAScreen() {
     let panel = SquirrelPanel(position: .zero)
     defer { panel.orderOut(nil) }
