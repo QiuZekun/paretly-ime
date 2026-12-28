@@ -46,9 +46,10 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     editor = nil
   }
 
-  /// Drop the librime session destroyed by redeploy and reattach the panel
-  /// when this field is still editing. Safe to call more than once. Does not
-  /// touch the panel while another client (an external app) owns it.
+  /// Drop the librime session destroyed by redeploy, clear any uncommitted
+  /// preedit from the field, and hide the stale candidate bubble if this field
+  /// owns it. Safe to call more than once. Does not touch the panel while
+  /// another client (an external app) owns it.
   func noteDeployed() {
     let cleared = ParetlyTryTypingDeployState(
       hasSession: session != 0,
@@ -62,11 +63,8 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     schemaId = cleared.schemaId
     inlinePreedit = cleared.inlinePreedit
     active = cleared.active
-    guard active, let window = editor?.window else { return }
-    guard let panel = NSApp.squirrelAppDelegate.panel else { return }
-    guard panel.inputController == nil || panel.inputController === self else { return }
-    panel.inputController = self
-    panel.reclaimForTryField(above: window)
+    showField(preedit: "", caretInPreedit: 0, inline: false)
+    hidePanelIfOurs()
   }
 
   /// True when the field consumed the key.
@@ -221,14 +219,14 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     }
     defer { _ = rimeAPI.free_context(&ctx) }
     let preedit = ctx.composition.preedit.map { String(cString: $0) } ?? ""
-    let start = index(in: preedit, utf8: Int(ctx.composition.sel_start))
-    let end = index(in: preedit, utf8: Int(ctx.composition.sel_end))
-    let caret = index(in: preedit, utf8: Int(ctx.composition.cursor_pos))
-    let selRange = NSRange(
-      location: start.utf16Offset(in: preedit),
-      length: preedit.utf16.distance(from: start, to: end)
+    let selection = ParetlyPreeditSelection.resolve(
+      in: preedit,
+      selStartUTF8: Int(ctx.composition.sel_start),
+      selEndUTF8: Int(ctx.composition.sel_end),
+      caretUTF8: Int(ctx.composition.cursor_pos)
     )
-    let caretPos = caret.utf16Offset(in: preedit)
+    let selRange = selection.selRange
+    let caretPos = selection.caretPos
     let menu = readMenu(ctx)
     showField(preedit: preedit, caretInPreedit: caretPos, inline: inlinePreedit)
     showPanel(preedit: inlinePreedit ? "" : preedit, selRange: selRange, caret: caretPos, menu: menu)
@@ -406,11 +404,5 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     committed.append(contentsOf: text)
     showField(preedit: "", caretInPreedit: 0, inline: false)
     return true
-  }
-
-  private func index(in text: String, utf8 offset: Int) -> String.Index {
-    let clamped = min(max(0, offset), text.utf8.count)
-    let utf8Index = text.utf8.index(text.utf8.startIndex, offsetBy: clamped)
-    return String.Index(utf8Index, within: text) ?? text.endIndex
   }
 }

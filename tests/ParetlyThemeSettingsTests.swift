@@ -7,6 +7,7 @@
 //  This file is part of Paretly, a GPL-3.0 fork of Squirrel (鼠须管).
 //  See LICENSE.txt.
 
+import AppKit
 import XCTest
 
 final class ParetlyThemeSettingsTests: XCTestCase {
@@ -229,6 +230,265 @@ final class ParetlyThemeSettingsTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(contrast(black.palette.hilitedCandidateText, on: black.palette.back), 4.5)
     XCTAssertGreaterThanOrEqual(contrast(black.palette.hilitedCandidateLabel, on: black.palette.back), 4.5)
     XCTAssertGreaterThanOrEqual(contrast(black.palette.hilitedText, on: black.palette.back), 4.5)
+  }
+
+  func testFlowPatchAndUnreadableCustomFilesAreProtectedFromOverwrite() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paretly-protect-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let customURL = directory.appendingPathComponent(ParetlyThemeDocument.customFileName)
+    let backupURL = directory.appendingPathComponent(ParetlyThemeDocument.customBackupFileName)
+    let edits: [String: PatchEdit] = ["style/font_point": .set(.int(20))]
+
+    let flowSamples = [
+      "patch: { style/font_point: 16, app_options/com.apple.Terminal/ascii_mode: false }\n",
+      "patch:\n  { style/font_point: 16 }\n",
+      "# user custom notes without patch header\nkeyboard_layout: last\n",
+      "patch:\n  style: { font_point: 16 }\n"
+    ]
+    for sample in flowSamples {
+      XCTAssertNil(ParetlyThemeDocument.applyEdits(original: sample, edits: edits))
+      try sample.write(to: customURL, atomically: true, encoding: .utf8)
+      XCTAssertThrowsError(try ParetlyThemeDocument.writeCustomFile(edits: edits, userDirectory: directory))
+      XCTAssertEqual(try String(contentsOf: customURL, encoding: .utf8), sample)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path))
+    }
+
+    // Corrupt UTF-8 bytes must throw on read instead of being treated as a missing file.
+    let invalidUTF8 = Data([0xFF, 0xFE, 0x80, 0x81])
+    try invalidUTF8.write(to: customURL, options: .atomic)
+    XCTAssertThrowsError(try ParetlyThemeDocument.writeCustomFile(edits: edits, userDirectory: directory))
+    XCTAssertEqual(try Data(contentsOf: customURL), invalidUTF8)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path))
+
+    if geteuid() != 0 {
+      let protectedBody = "patch:\n  style/font_point: 16\n"
+      try protectedBody.write(to: customURL, atomically: true, encoding: .utf8)
+      try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: customURL.path)
+      defer {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: customURL.path)
+      }
+      XCTAssertThrowsError(try ParetlyThemeDocument.writeCustomFile(edits: edits, userDirectory: directory))
+      try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: customURL.path)
+      XCTAssertEqual(try String(contentsOf: customURL, encoding: .utf8), protectedBody)
+    }
+  }
+
+  func testNullDeletionPatchIsNeverDeletedWhileEmptyStyleContainerIsCleanedUp() {
+    let original = """
+    patch:
+      app_options/com.apple.Terminal:
+      app_options:
+        com.googlecode.iterm2:
+      style:
+        corner_radius: 12
+    """
+
+    let added = ParetlyThemeDocument.applyEdits(
+      original: original,
+      edits: ["style/font_point": .set(.int(20))]
+    )
+    XCTAssertEqual(added, """
+    patch:
+      app_options/com.apple.Terminal:
+      app_options:
+        com.googlecode.iterm2:
+      style:
+        corner_radius: 12
+        font_point: 20
+
+    """)
+
+    let removed = ParetlyThemeDocument.applyEdits(
+      original: original,
+      edits: ["style/corner_radius": .remove]
+    )
+    XCTAssertEqual(removed, """
+    patch:
+      app_options/com.apple.Terminal:
+      app_options:
+        com.googlecode.iterm2:
+
+    """)
+  }
+
+  func testFourSpaceNestedMapPreservesChildIndentation() {
+    let original = """
+    patch:
+        style:
+            corner_radius: 12
+    """
+    let rendered = ParetlyThemeDocument.applyEdits(
+      original: original,
+      edits: ["style/font_point": .set(.int(20))]
+    )
+    XCTAssertEqual(rendered, """
+    patch:
+        style:
+            corner_radius: 12
+            font_point: 20
+
+    """)
+  }
+
+  func testQuotedKeysAreRecognizedAndUpdatedWithoutDuplicates() {
+    let original = """
+    patch:
+      "style/font_point": 16 # keep comment
+      'style/corner_radius': 10
+      "style":
+        'label_font_point': 12
+    """
+    let loaded = ParetlyThemeDocument.load(bundledYAML: bundledFixture, customYAML: original)
+    XCTAssertEqual(loaded.effective.fontPoint, 16)
+    XCTAssertEqual(loaded.effective.cornerRadius, 10)
+    XCTAssertEqual(loaded.effective.labelFontPoint, 12)
+
+    let rendered = ParetlyThemeDocument.applyEdits(
+      original: original,
+      edits: [
+        "style/font_point": .set(.int(20)),
+        "style/corner_radius": .set(.int(14)),
+        "style/label_font_point": .set(.int(15))
+      ]
+    )
+    XCTAssertEqual(rendered, """
+    patch:
+      "style/font_point": 20 # keep comment
+      'style/corner_radius': 14
+      "style":
+        'label_font_point': 15
+
+    """)
+  }
+
+  func testHugeFloatingPointFontSizesDoNotCrashAndFallBackSafely() {
+    let loaded = ParetlyThemeDocument.load(
+      bundledYAML: bundledFixture,
+      customYAML: """
+      patch:
+        style/font_point: 9223372036854775808.0
+        style/label_font_point: -9223372036854777856.0
+        style/corner_radius: 999999999999999999999999.0
+      """
+    )
+    XCTAssertEqual(loaded.effective.fontPoint, 16)
+    XCTAssertEqual(loaded.effective.labelFontPoint, 13)
+    XCTAssertEqual(loaded.effective.cornerRadius, 7)
+
+    var settings = ThemeSettings.fallback
+    settings.apply(.fontPoint, value: .double(9223372036854775808.0))
+    settings.apply(.labelFontPoint, value: .double(.infinity))
+    settings.apply(.cornerRadius, value: .double(.nan))
+    XCTAssertEqual(settings, ThemeSettings.fallback)
+  }
+
+  func testPatchedStyleKeysOverrideCleanBlackPresetDefaults() throws {
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("data/paretly.yaml")
+    let bundled = try String(contentsOf: url, encoding: .utf8)
+
+    let customYAML = """
+    patch:
+      style/candidate_list_layout: stacked
+      "style/font_point": 22
+      style:
+        label_font_point: 15
+        'corner_radius': 14
+    """
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paretly-overrides-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try customYAML.write(to: directory.appendingPathComponent(ParetlyThemeDocument.customFileName), atomically: true, encoding: .utf8)
+
+    let overrides = ParetlyThemeDocument.patchedStyleKeys(inUserDirectory: directory)
+    XCTAssertEqual(
+      overrides,
+      [.candidateListLayout, .fontPoint, .labelFontPoint, .cornerRadius]
+    )
+    XCTAssertEqual(ParetlyThemeDocument.patchedStyleKeys(in: customYAML), overrides)
+
+    let loaded = ParetlyThemeDocument.load(bundledYAML: bundled, customYAML: customYAML)
+    let cleanBlack = try XCTUnwrap(loaded.schemes.first { $0.id == "clean_black" })
+    let config = PatchedCleanBlackThemeConfig(scheme: cleanBlack, effective: loaded.effective)
+
+    // Without user overrides, clean_black's preset defaults apply out of the box.
+    let defaultDarkTheme = SquirrelTheme()
+    defaultDarkTheme.load(config: config, dark: true)
+    XCTAssertTrue(defaultDarkTheme.linear)
+    XCTAssertEqual(defaultDarkTheme.font.pointSize, 16, accuracy: 0.01)
+    XCTAssertEqual(defaultDarkTheme.labelFont.pointSize, 12, accuracy: 0.01)
+    XCTAssertEqual(defaultDarkTheme.cornerRadius, 6, accuracy: 0.01)
+
+    // With userStyleOverrides from paretly.custom.yaml, all 4 settings win over clean_black.
+    let overriddenDarkTheme = SquirrelTheme()
+    overriddenDarkTheme.load(config: config, dark: true, userStyleOverrides: overrides)
+    XCTAssertFalse(overriddenDarkTheme.linear)
+    XCTAssertEqual(overriddenDarkTheme.font.pointSize, 22, accuracy: 0.01)
+    XCTAssertEqual(overriddenDarkTheme.labelFont.pointSize, 15, accuracy: 0.01)
+    XCTAssertEqual(overriddenDarkTheme.cornerRadius, 14, accuracy: 0.01)
+
+    let panel = SquirrelPanel(position: .zero)
+    defer { panel.orderOut(nil) }
+    panel.load(config: config, forDarkMode: true, userStyleOverrides: overrides)
+    panel.load(config: config, forDarkMode: false, userStyleOverrides: overrides)
+    XCTAssertFalse(panel.linear)
+  }
+}
+
+private struct PatchedCleanBlackThemeConfig: SquirrelThemeConfig {
+  let scheme: ThemeScheme
+  let effective: ThemeSettings
+
+  func getBool(_ option: String) -> Bool? { nil }
+
+  func getDouble(_ option: String) -> CGFloat? {
+    switch option {
+    case "style/font_point":
+      return CGFloat(effective.fontPoint)
+    case "style/label_font_point":
+      return CGFloat(effective.labelFontPoint)
+    case "style/corner_radius":
+      return CGFloat(effective.cornerRadius)
+    default:
+      let prefix = "preset_color_schemes/\(scheme.id)/"
+      guard option.hasPrefix(prefix) else { return nil }
+      let field = String(option.dropFirst(prefix.count))
+      switch scheme.fields[field] {
+      case .int(let value):
+        return CGFloat(value)
+      case .double(let value):
+        return CGFloat(value)
+      default:
+        return nil
+      }
+    }
+  }
+
+  func getString(_ option: String) -> String? {
+    switch option {
+    case "style/color_scheme":
+      return effective.colorScheme
+    case "style/color_scheme_dark":
+      return "clean_black"
+    case "style/candidate_list_layout":
+      return effective.candidateListLayout
+    default:
+      let prefix = "preset_color_schemes/\(scheme.id)/"
+      guard option.hasPrefix(prefix) else { return nil }
+      let field = String(option.dropFirst(prefix.count))
+      if case .string(let value) = scheme.fields[field] {
+        return value
+      }
+      return nil
+    }
+  }
+
+  func getColor(_ option: String, inSpace colorSpace: SquirrelTheme.RimeColorSpace) -> NSColor? {
+    nil
   }
 }
 

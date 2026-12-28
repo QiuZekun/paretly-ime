@@ -15,6 +15,51 @@ protocol SquirrelPanelInput: AnyObject {
   func moveCaret(forward: Bool) -> Bool
 }
 
+/// Safe UTF-8 byte offset -> Swift `String.Index` / UTF-16 `NSRange` conversion
+/// for librime preedit selection and caret positions.
+struct ParetlyPreeditSelection: Equatable {
+  var startIndex: String.Index
+  var endIndex: String.Index
+  var caretIndex: String.Index
+  var selRange: NSRange
+  var caretPos: Int
+
+  static func resolve(
+    in preedit: String,
+    selStartUTF8: Int,
+    selEndUTF8: Int,
+    caretUTF8: Int
+  ) -> ParetlyPreeditSelection {
+    let start = scalarIndex(in: preedit, utf8Offset: selStartUTF8)
+    let rawEnd = scalarIndex(in: preedit, utf8Offset: selEndUTF8)
+    let end = max(start, rawEnd)
+    let caret = scalarIndex(in: preedit, utf8Offset: caretUTF8)
+    let utf16Count = preedit.utf16.count
+    let startUTF16 = min(max(0, start.utf16Offset(in: preedit)), utf16Count)
+    let endUTF16 = min(max(startUTF16, end.utf16Offset(in: preedit)), utf16Count)
+    let caretUTF16 = min(max(0, caret.utf16Offset(in: preedit)), utf16Count)
+    return ParetlyPreeditSelection(
+      startIndex: start,
+      endIndex: end,
+      caretIndex: caret,
+      selRange: NSRange(location: startUTF16, length: endUTF16 - startUTF16),
+      caretPos: caretUTF16
+    )
+  }
+
+  static func scalarIndex(in text: String, utf8Offset: Int) -> String.Index {
+    let clamped = min(max(0, utf8Offset), text.utf8.count)
+    var utf8Index = text.utf8.index(text.utf8.startIndex, offsetBy: clamped)
+    while utf8Index > text.utf8.startIndex {
+      if let index = String.Index(utf8Index, within: text) {
+        return index
+      }
+      utf8Index = text.utf8.index(before: utf8Index)
+    }
+    return String.Index(utf8Index, within: text) ?? text.startIndex
+  }
+}
+
 @objc(ParetlyCandidatePanel)
 final class SquirrelPanel: NSPanel {
   private let view: SquirrelView
@@ -247,9 +292,7 @@ final class SquirrelPanel: NSPanel {
         windows.append(frame)
       }
     }
-    if let foreign = ParetlyCaretRect.frontmostForeignWindowFrame() {
-      windows.append(foreign)
-    }
+    windows.append(contentsOf: ParetlyCaretRect.frontmostForeignWindowFrames())
     let resolved = ParetlyCaretRect.resolve(
       client: client,
       screens: NSScreen.screens.map(\.frame),
@@ -323,12 +366,23 @@ final class SquirrelPanel: NSPanel {
 
     // preedit
     if !preedit.isEmpty {
-      preeditRange = NSRange(location: 0, length: preedit.utf16.count)
-      highlightedPreeditRange = selRange
+      let utf16Count = preedit.utf16.count
+      preeditRange = NSRange(location: 0, length: utf16Count)
+      let safeSelRange: NSRange
+      if selRange == .empty {
+        safeSelRange = .empty
+      } else {
+        let loc = min(max(0, selRange.location), utf16Count)
+        let len = min(max(0, selRange.length), utf16Count - loc)
+        safeSelRange = NSRange(location: loc, length: len)
+      }
+      highlightedPreeditRange = safeSelRange
 
       let line = NSMutableAttributedString(string: preedit)
       line.addAttributes(theme.preeditAttrs, range: preeditRange)
-      line.addAttributes(theme.preeditHighlightedAttrs, range: selRange)
+      if safeSelRange != .empty {
+        line.addAttributes(theme.preeditHighlightedAttrs, range: safeSelRange)
+      }
       text.append(line)
 
       text.addAttribute(.paragraphStyle, value: theme.preeditParagraphStyle, range: NSRange(location: 0, length: text.length))
@@ -380,8 +434,8 @@ final class SquirrelPanel: NSPanel {
       line.mutableString.replaceOccurrences(of: "[candidate]", with: candidate, range: NSRange(location: 0, length: line.length))
       line.mutableString.replaceOccurrences(of: "[comment]", with: comment, range: NSRange(location: 0, length: line.length))
 
-      if line.length <= 10 {
-        line.addAttribute(.noBreak, value: true, range: NSRange(location: 1, length: line.length-1))
+      if line.length > 1 && line.length <= 10 {
+        line.addAttribute(.noBreak, value: true, range: NSRange(location: 1, length: line.length - 1))
       }
 
       let lineSeparator = NSAttributedString(string: linear ? "  " : "\n", attributes: attrs)
@@ -435,13 +489,17 @@ final class SquirrelPanel: NSPanel {
     }
   }
 
-  func load(config: SquirrelThemeConfig, forDarkMode isDark: Bool) {
+  func load(
+    config: SquirrelThemeConfig,
+    forDarkMode isDark: Bool,
+    userStyleOverrides: Set<ThemeSettingKey> = []
+  ) {
     if isDark {
       view.darkTheme = SquirrelTheme()
-      view.darkTheme.load(config: config, dark: true)
+      view.darkTheme.load(config: config, dark: true, userStyleOverrides: userStyleOverrides)
     } else {
       view.lightTheme = SquirrelTheme()
-      view.lightTheme.load(config: config, dark: isDark)
+      view.lightTheme.load(config: config, dark: isDark, userStyleOverrides: userStyleOverrides)
     }
   }
 
@@ -545,6 +603,7 @@ private extension SquirrelPanel {
     // leaves a blank window. A rounded rect of the theme radius is that shape.
     guard radius > 0.5, bounds.width > 1, bounds.height > 1 else {
       content.layer?.mask = nil
+      back.layer?.mask = nil
       return
     }
     let path = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)

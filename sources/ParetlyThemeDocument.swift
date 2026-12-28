@@ -173,11 +173,22 @@ struct ThemeSettings: Equatable {
       return number
     case .double(let number):
       guard number.isFinite else { return nil }
-      return Int(number.rounded())
+      return Int(exactly: number.rounded())
     case .string(let text):
       return Int(text)
     default:
       return nil
+    }
+  }
+}
+
+enum ThemeDocumentError: LocalizedError, Equatable {
+  case unsupportedCustomYAML(String)
+
+  var errorDescription: String? {
+    switch self {
+    case .unsupportedCustomYAML(let reason):
+      return reason
     }
   }
 }
@@ -277,16 +288,51 @@ enum ParetlyThemeDocument {
     return nil
   }
 
-  /// Rewritten custom-file text, or nil when there is nothing to change.
+  /// Style keys explicitly patched by the user in `paretly.custom.yaml`.
+  /// Per-scheme defaults (such as `clean_black`'s metrics) yield to these keys.
+  static func patchedStyleKeys(in customYAML: String?) -> Set<ThemeSettingKey> {
+    guard let customYAML, !customYAML.isEmpty else { return [] }
+    let patch = indexPatch(customYAML)
+    var keys = Set<ThemeSettingKey>()
+    for entry in patch.entries {
+      guard let key = ThemeSettingKey(rawValue: entry.path) else { continue }
+      if entry.value == .null {
+        keys.remove(key)
+      } else if isEffectiveStyleOverride(key: key, value: entry.value) {
+        keys.insert(key)
+      }
+    }
+    return keys
+  }
+
+  static func patchedStyleKeys(inUserDirectory userDirectory: URL, fileManager: FileManager = .default) -> Set<ThemeSettingKey> {
+    let url = userDirectory.appendingPathComponent(customFileName)
+    return patchedStyleKeys(in: readOptional(url, fileManager: fileManager))
+  }
+
+  /// Rewritten custom-file text, or nil when there is nothing to change (or
+  /// when an existing non-empty file has no safely editable block `patch:`).
   static func applyEdits(original: String?, edits: [String: PatchEdit]) -> String? {
+    try? applyEditsValidated(original: original, edits: edits)
+  }
+
+  /// Rewritten custom-file text, throwing when an existing non-empty file does
+  /// not contain a safely editable block-level `patch:` mapping.
+  static func applyEditsValidated(original: String?, edits: [String: PatchEdit]) throws -> String? {
     if edits.isEmpty { return nil }
     let hasSet = edits.values.contains { edit in
       if case .set = edit { return true }
       return false
     }
-    let index = indexPatch(original ?? "")
-    if index.patchHeader == nil {
+    let trimmedOriginal = original?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if trimmedOriginal.isEmpty {
       return hasSet ? renderNewFile(edits: edits) : nil
+    }
+    let index = indexPatch(original ?? "")
+    guard index.patchHeader != nil, !index.hasUnsupportedPatchStructure else {
+      throw ThemeDocumentError.unsupportedCustomYAML(
+        "paretly.custom.yaml does not contain a safely editable block-level patch mapping."
+      )
     }
 
     var deleted = Set<Int>()
@@ -333,12 +379,13 @@ enum ParetlyThemeDocument {
   }
 
   /// Writes `paretly.custom.yaml`. Copies the previous file to `.bak` only if that backup does not exist yet.
+  /// Throws and aborts without overwriting if an existing file cannot be read or has an unsupported structure.
   static func writeCustomFile(edits: [String: PatchEdit], userDirectory: URL, fileManager: FileManager = .default) throws -> Bool {
     let url = userDirectory.appendingPathComponent(customFileName)
-    let original = readOptional(url, fileManager: fileManager)
-    guard let rendered = applyEdits(original: original, edits: edits) else { return false }
+    let original = try readExistingCustomFile(url, fileManager: fileManager)
+    guard let rendered = try applyEditsValidated(original: original, edits: edits) else { return false }
     try fileManager.createDirectory(at: userDirectory, withIntermediateDirectories: true)
-    if fileManager.fileExists(atPath: url.path) {
+    if original != nil || fileManager.fileExists(atPath: url.path) {
       let backup = userDirectory.appendingPathComponent(customBackupFileName)
       if !fileManager.fileExists(atPath: backup.path) {
         try fileManager.copyItem(at: url, to: backup)
@@ -354,8 +401,10 @@ extension ParetlyThemeDocument {
     let body = YamlText.contentLines(afterHeader: "preset_color_schemes", in: YamlText.normalizedLines(text))
     var schemes: [RawScheme] = []
     var current: Int?
+    var schemeIndent: Int?
     for line in body {
-      if line.indent <= 2 {
+      if schemeIndent == nil || line.indent <= schemeIndent! {
+        schemeIndent = line.indent
         if let split = YamlText.splitKeyValue(line.content), opensMap(split.rest) {
           schemes.append(RawScheme(id: split.key, fields: [:]))
           current = schemes.count - 1
@@ -373,7 +422,12 @@ extension ParetlyThemeDocument {
   static func parseStyle(_ text: String) -> [String: YamlScalar] {
     var fields: [String: YamlScalar] = [:]
     let body = YamlText.contentLines(afterHeader: "style", in: YamlText.normalizedLines(text))
+    var topIndent: Int?
     for line in body {
+      if topIndent == nil || line.indent < topIndent! {
+        topIndent = line.indent
+      }
+      guard line.indent == topIndent else { continue }
       guard let split = YamlText.splitKeyValue(line.content), let value = parseScalar(split.rest) else { continue }
       fields[split.key] = value
     }
@@ -464,8 +518,15 @@ private extension ParetlyThemeDocument {
   struct PatchIndex {
     var lines: [String]
     var patchHeader: Int?
+    var hasUnsupportedPatchStructure: Bool
     var entries: [PatchEntry]
     var maps: [PatchMap]
+  }
+
+  enum BlockChildState {
+    case noChildren
+    case blockChildren
+    case flowCollection
   }
 
   static func mergeSchemes(base: [RawScheme], overlay: [RawScheme]) -> [RawScheme] {
@@ -590,11 +651,81 @@ private extension ParetlyThemeDocument {
     return nil
   }
 
+  static func isEffectiveStyleOverride(key: ThemeSettingKey, value: YamlScalar) -> Bool {
+    switch key {
+    case .colorScheme, .colorSchemeDark:
+      if case .string(let text) = value { return !text.isEmpty }
+      return false
+    case .candidateListLayout:
+      if case .string(let text) = value { return text == "linear" || text == "stacked" }
+      return false
+    case .fontPoint, .labelFontPoint, .cornerRadius:
+      switch value {
+      case .int:
+        return true
+      case .double(let number):
+        return number.isFinite
+      case .string(let text):
+        if let number = Double(text) { return number.isFinite }
+        return false
+      default:
+        return false
+      }
+    }
+  }
+
+  static func blockChildState(after lineIndex: Int, parentIndent: Int, in lines: [String]) -> BlockChildState {
+    var cursor = lineIndex + 1
+    while cursor < lines.count {
+      let line = lines[cursor]
+      if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
+        cursor += 1
+        continue
+      }
+      let childIndent = YamlText.indentWidth(line)
+      if childIndent <= parentIndent {
+        return .noChildren
+      }
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+        return .flowCollection
+      }
+      return .blockChildren
+    }
+    return .noChildren
+  }
+
   static func indexPatch(_ text: String) -> PatchIndex {
     let lines = YamlText.normalizedLines(text)
-    guard let header = lines.firstIndex(where: { YamlText.isSectionHeader($0, name: "patch") }) else {
-      return PatchIndex(lines: lines, patchHeader: nil, entries: [], maps: [])
+    var patchHeaders: [Int] = []
+    var hasNonBlockTopLevelPatch = false
+    for (idx, line) in lines.enumerated() {
+      if YamlText.isBlank(line) || YamlText.isCommentLine(line) { continue }
+      if YamlText.indentWidth(line) == 0 {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if let split = YamlText.splitKeyValue(trimmed), split.key == "patch" {
+          if opensMap(split.rest) {
+            patchHeaders.append(idx)
+          } else {
+            hasNonBlockTopLevelPatch = true
+          }
+        }
+      }
     }
+    guard let header = patchHeaders.first else {
+      return PatchIndex(
+        lines: lines,
+        patchHeader: nil,
+        hasUnsupportedPatchStructure: hasNonBlockTopLevelPatch,
+        entries: [],
+        maps: []
+      )
+    }
+    var hasUnsupported = hasNonBlockTopLevelPatch || patchHeaders.count > 1
+    if blockChildState(after: header, parentIndent: 0, in: lines) == .flowCollection {
+      hasUnsupported = true
+    }
+
     var entries: [PatchEntry] = []
     var maps: [PatchMap] = []
     var stack: [(indent: Int, path: String)] = []
@@ -619,14 +750,37 @@ private extension ParetlyThemeDocument {
       let parent = stack.last?.path ?? ""
       let path = parent.isEmpty ? split.key : parent + "/" + split.key
       if opensMap(split.rest) {
-        maps.append(PatchMap(path: path, lineIndex: index, leading: leading))
-        stack.append((indent, path))
-      } else if let value = parseScalar(split.rest) {
-        entries.append(PatchEntry(path: path, lineIndex: index, value: value))
+        switch blockChildState(after: index, parentIndent: indent, in: lines) {
+        case .blockChildren:
+          maps.append(PatchMap(path: path, lineIndex: index, leading: leading))
+          stack.append((indent, path))
+        case .noChildren:
+          // A key followed by nothing and no indented block (e.g.
+          // `app_options/com.apple.Terminal:`) is a valid null deletion patch
+          // in Rime YAML, not an empty container map.
+          entries.append(PatchEntry(path: path, lineIndex: index, value: .null))
+        case .flowCollection:
+          if path == "style" {
+            hasUnsupported = true
+          }
+        }
+      } else {
+        let trimmedRest = split.rest.trimmingCharacters(in: .whitespaces)
+        if path == "style", trimmedRest.hasPrefix("{") || trimmedRest.hasPrefix("[") {
+          hasUnsupported = true
+        } else if let value = parseScalar(split.rest) {
+          entries.append(PatchEntry(path: path, lineIndex: index, value: value))
+        }
       }
       index += 1
     }
-    return PatchIndex(lines: lines, patchHeader: header, entries: entries, maps: maps)
+    return PatchIndex(
+      lines: lines,
+      patchHeader: header,
+      hasUnsupportedPatchStructure: hasUnsupported,
+      entries: entries,
+      maps: maps
+    )
   }
 
   static func opensMap(_ rest: String) -> Bool {
@@ -652,10 +806,30 @@ private extension ParetlyThemeDocument {
       let child = parts[parts.count - 1]
       if let map = index.maps.last(where: { $0.path == parent }) {
         let anchor = lastDescendantLine(mapLine: map.lineIndex, index: index)
-        return (anchor, map.leading + "  " + child + ": " + dump(value))
+        let indent = childIndent(for: map, in: index)
+        return (anchor, indent + child + ": " + dump(value))
       }
     }
     return (lastPatchContentLine(index), topLevelPatchIndent(index) + key + ": " + dump(value))
+  }
+
+  static func childIndent(for map: PatchMap, in index: PatchIndex) -> String {
+    let mapIndent = YamlText.indentWidth(index.lines[map.lineIndex])
+    var cursor = map.lineIndex + 1
+    while cursor < index.lines.count {
+      let line = index.lines[cursor]
+      if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
+        cursor += 1
+        continue
+      }
+      if YamlText.indentWidth(line) <= mapIndent { break }
+      let leading = YamlText.leadingWhitespace(line)
+      if !leading.isEmpty {
+        return leading
+      }
+      break
+    }
+    return map.leading + "  "
   }
 
   static func lastDescendantLine(mapLine: Int, index: PatchIndex) -> Int {
@@ -719,17 +893,26 @@ private extension ParetlyThemeDocument {
   static func keepsMap(_ map: PatchMap, index: PatchIndex, deleted: Set<Int>, insertions: [Int: [String]]) -> Bool {
     if insertions[map.lineIndex] != nil { return true }
     let mapIndent = YamlText.indentWidth(index.lines[map.lineIndex])
+    var sawOriginalChild = false
+    var sawDeletedChild = false
     var cursor = map.lineIndex + 1
     while cursor < index.lines.count {
+      if insertions[cursor] != nil { return true }
       let line = index.lines[cursor]
       if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
         cursor += 1
         continue
       }
       if YamlText.indentWidth(line) <= mapIndent { break }
-      if !deleted.contains(cursor) || insertions[cursor] != nil { return true }
+      sawOriginalChild = true
+      if deleted.contains(cursor) {
+        sawDeletedChild = true
+      } else {
+        return true
+      }
       cursor += 1
     }
+    if !sawOriginalChild || !sawDeletedChild { return true }
     return false
   }
 
@@ -751,9 +934,9 @@ private extension ParetlyThemeDocument {
     guard let split = YamlText.splitKeyValue(content) else { return line }
     let dumped = dump(value)
     if let comment = YamlText.trailingComment(in: split.rest) {
-      return leading + split.key + ": " + dumped + String(comment)
+      return leading + split.rawKey + ": " + dumped + String(comment)
     }
-    return leading + split.key + ": " + dumped
+    return leading + split.rawKey + ": " + dumped
   }
 
   static func dump(_ value: YamlScalar) -> String {
@@ -765,8 +948,8 @@ private extension ParetlyThemeDocument {
     case .int(let number):
       return String(number)
     case .double(let number):
-      if number.isFinite, number.rounded() == number, number <= Double(Int.max), number >= Double(Int.min) {
-        return String(Int(number))
+      if number.isFinite, number.rounded() == number, let exact = Int(exactly: number) {
+        return String(exact)
       }
       return String(number)
     case .null:
@@ -899,6 +1082,32 @@ private extension ParetlyThemeDocument {
     guard fileManager.fileExists(atPath: url.path) else { return nil }
     return try? String(contentsOf: url, encoding: .utf8)
   }
+
+  static func readExistingCustomFile(_ url: URL, fileManager: FileManager) throws -> String? {
+    do {
+      return try String(contentsOf: url, encoding: .utf8)
+    } catch let error as NSError {
+      if isNoSuchFile(error),
+         !fileManager.fileExists(atPath: url.path),
+         (try? fileManager.attributesOfItem(atPath: url.path)) == nil {
+        return nil
+      }
+      throw error
+    }
+  }
+
+  static func isNoSuchFile(_ error: NSError) -> Bool {
+    if error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+      return true
+    }
+    if error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+      return true
+    }
+    if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+      return isNoSuchFile(underlying)
+    }
+    return false
+  }
 }
 
 private enum YamlText {
@@ -963,11 +1172,17 @@ private enum YamlText {
     line.trimmingCharacters(in: .whitespaces).hasPrefix("#")
   }
 
+  struct KeyValueSplit {
+    var key: String
+    var rawKey: String
+    var rest: String
+  }
+
   static func isSectionHeader(_ line: String, name: String) -> Bool {
     guard indentWidth(line) == 0 else { return false }
     let trimmed = line.trimmingCharacters(in: .whitespaces)
-    guard trimmed.hasPrefix(name + ":") else { return false }
-    let after = trimmed.dropFirst(name.count + 1).trimmingCharacters(in: .whitespaces)
+    guard let split = splitKeyValue(trimmed), split.key == name else { return false }
+    let after = split.rest.trimmingCharacters(in: .whitespaces)
     return after.isEmpty || after.hasPrefix("#")
   }
 
@@ -990,17 +1205,79 @@ private enum YamlText {
     return result
   }
 
-  static func splitKeyValue(_ content: String) -> (key: String, rest: String)? {
+  static func splitKeyValue(_ content: String) -> KeyValueSplit? {
+    guard let first = content.first else { return nil }
+    if first == "\"" {
+      var index = content.index(after: content.startIndex)
+      var escaped = false
+      var closeQuote: String.Index?
+      while index < content.endIndex {
+        let character = content[index]
+        if escaped {
+          escaped = false
+        } else if character == "\\" {
+          escaped = true
+        } else if character == "\"" {
+          closeQuote = index
+          break
+        }
+        index = content.index(after: index)
+      }
+      guard let closeQuote else { return nil }
+      let rawKey = String(content[...closeQuote])
+      let key = unquote(rawKey)
+      guard !key.isEmpty else { return nil }
+      var cursor = content.index(after: closeQuote)
+      while cursor < content.endIndex, content[cursor] == " " || content[cursor] == "\t" {
+        cursor = content.index(after: cursor)
+      }
+      guard cursor < content.endIndex, content[cursor] == ":" else { return nil }
+      let after = content.index(after: cursor)
+      let rest = content[after...].drop(while: { $0 == " " || $0 == "\t" })
+      return KeyValueSplit(key: key, rawKey: rawKey, rest: String(rest))
+    }
+    if first == "'" {
+      var index = content.index(after: content.startIndex)
+      var closeQuote: String.Index?
+      while index < content.endIndex {
+        if content[index] == "'" {
+          let next = content.index(after: index)
+          if next < content.endIndex, content[next] == "'" {
+            index = content.index(after: next)
+            continue
+          }
+          closeQuote = index
+          break
+        }
+        index = content.index(after: index)
+      }
+      guard let closeQuote else { return nil }
+      let rawKey = String(content[...closeQuote])
+      let key = unquote(rawKey)
+      guard !key.isEmpty else { return nil }
+      var cursor = content.index(after: closeQuote)
+      while cursor < content.endIndex, content[cursor] == " " || content[cursor] == "\t" {
+        cursor = content.index(after: cursor)
+      }
+      guard cursor < content.endIndex, content[cursor] == ":" else { return nil }
+      let after = content.index(after: cursor)
+      let rest = content[after...].drop(while: { $0 == " " || $0 == "\t" })
+      return KeyValueSplit(key: key, rawKey: rawKey, rest: String(rest))
+    }
     var index = content.startIndex
-    guard index < content.endIndex, isKeyCharacter(content[index]) else { return nil }
+    guard isKeyCharacter(first) else { return nil }
     while index < content.endIndex, isKeyCharacter(content[index]) {
       index = content.index(after: index)
     }
     let key = String(content[..<index])
-    guard index < content.endIndex, content[index] == ":" else { return nil }
-    let after = content.index(after: index)
+    var cursor = index
+    while cursor < content.endIndex, content[cursor] == " " || content[cursor] == "\t" {
+      cursor = content.index(after: cursor)
+    }
+    guard cursor < content.endIndex, content[cursor] == ":" else { return nil }
+    let after = content.index(after: cursor)
     let rest = content[after...].drop(while: { $0 == " " || $0 == "\t" })
-    return (key, String(rest))
+    return KeyValueSplit(key: key, rawKey: key, rest: String(rest))
   }
 
   static func isKeyCharacter(_ character: Character) -> Bool {
@@ -1011,7 +1288,7 @@ private enum YamlText {
     if (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || (value >= 48 && value <= 57) {
       return true
     }
-    return character == "_" || character == "." || character == "/" || character == "-"
+    return character == "_" || character == "." || character == "/" || character == "-" || character == "+"
   }
 
   static func unquotedCommentRange(in text: String) -> Range<String.Index>? {
@@ -1043,6 +1320,13 @@ private enum YamlText {
       } else if character == "\\", first == "\"" {
         escaped = true
       } else if character == first {
+        if first == "'" {
+          let next = rest.index(after: index)
+          if next < rest.endIndex, rest[next] == "'" {
+            index = rest.index(after: next)
+            continue
+          }
+        }
         let after = rest.index(after: index)
         guard after < rest.endIndex else { return nil }
         let tail = rest[after...]
@@ -1066,6 +1350,10 @@ private enum YamlText {
 
   static func unquote(_ text: String) -> String {
     guard text.count >= 2 else { return text }
+    if text.first == "'" && text.last == "'" {
+      let body = text.dropFirst().dropLast()
+      return body.replacingOccurrences(of: "''", with: "'")
+    }
     let body = text.dropFirst().dropLast()
     var result = ""
     var index = body.startIndex

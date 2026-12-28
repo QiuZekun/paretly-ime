@@ -191,7 +191,11 @@ final class SquirrelTheme {
     }
   }
 
-  func load(config: SquirrelThemeConfig, dark: Bool) {
+  func load(
+    config: SquirrelThemeConfig,
+    dark: Bool,
+    userStyleOverrides: Set<ThemeSettingKey> = []
+  ) {
     linear ?= config.getString("style/candidate_list_layout").map { $0 == "linear" }
     vertical ?= config.getString("style/text_orientation").map { $0 == "vertical" }
     inlinePreedit ?= config.getBool("style/inline_preedit")
@@ -246,8 +250,11 @@ final class SquirrelTheme {
 
         // the following per-color-scheme configurations, if exist, will
         // override configurations with the same name under the global 'style'
-        // section
-        linear ?= config.getString("\(prefix)/candidate_list_layout").map { $0 == "linear" }
+        // section unless the user explicitly patched those keys in
+        // paretly.custom.yaml
+        if !userStyleOverrides.contains(.candidateListLayout) {
+          linear ?= config.getString("\(prefix)/candidate_list_layout").map { $0 == "linear" }
+        }
         vertical ?= config.getString("\(prefix)/text_orientation").map { $0 == "vertical" }
         inlinePreedit ?= config.getBool("\(prefix)/inline_preedit")
         inlineCandidate ?= config.getBool("\(prefix)/inline_candidate")
@@ -256,14 +263,20 @@ final class SquirrelTheme {
         showPaging ?= config.getBool("\(prefix)/show_paging")
         candidateFormat ?= config.getString("\(prefix)/candidate_format")
         fontName ?= config.getString("\(prefix)/font_face")
-        fontSize ?= config.getDouble("\(prefix)/font_point")
+        if !userStyleOverrides.contains(.fontPoint) {
+          fontSize ?= config.getDouble("\(prefix)/font_point")
+        }
         labelFontName ?= config.getString("\(prefix)/label_font_face")
-        labelFontSize ?= config.getDouble("\(prefix)/label_font_point")
+        if !userStyleOverrides.contains(.labelFontPoint) {
+          labelFontSize ?= config.getDouble("\(prefix)/label_font_point")
+        }
         commentFontName ?= config.getString("\(prefix)/comment_font_face")
         commentFontSize ?= config.getDouble("\(prefix)/comment_font_point")
 
         alpha ?= config.getDouble("\(prefix)/alpha").map { max(0, min(1, $0)) }
-        cornerRadius ?= config.getDouble("\(prefix)/corner_radius")
+        if !userStyleOverrides.contains(.cornerRadius) {
+          cornerRadius ?= config.getDouble("\(prefix)/corner_radius")
+        }
         hilitedCornerRadius ?= config.getDouble("\(prefix)/hilited_corner_radius")
         surroundingExtraExpansion ?= config.getDouble("\(prefix)/surrounding_extra_expansion")
         borderHeight ?= config.getDouble("\(prefix)/border_height")

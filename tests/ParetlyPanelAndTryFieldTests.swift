@@ -166,6 +166,231 @@ final class ParetlyCandidatePanelTests: XCTestCase {
     XCTAssertFalse(cleared.active)
   }
 
+  func testEmptyCandidateFormatZeroHighlightRadiusAndZeroCornerMaskDoNotCrash() {
+    let panel = track(SquirrelPanel(position: NSRect(x: 120, y: 120, width: 40, height: 20)))
+    let emptyFormatRounded = EdgeCaseBubbleConfig(
+      candidateFormat: "",
+      cornerRadius: 12,
+      hilitedCornerRadius: 0,
+      extraExpansion: 4,
+      translucency: true,
+      showPaging: false
+    )
+    panel.load(config: emptyFormatRounded, forDarkMode: false)
+    panel.load(config: emptyFormatRounded, forDarkMode: true)
+    panel.update(
+      preedit: "ni",
+      selRange: NSRange(location: 0, length: 2),
+      caretPos: 2,
+      candidates: ["你", "好"],
+      comments: ["", ""],
+      labels: ["1", "2"],
+      highlighted: 0,
+      page: 0,
+      lastPage: true,
+      update: true
+    )
+    XCTAssertTrue(panel.isVisible)
+    XCTAssertTrue(panel.frame.origin.x.isFinite)
+    XCTAssertTrue(panel.frame.origin.y.isFinite)
+
+    let effectView = panel.contentView?.subviews.compactMap { $0 as? NSVisualEffectView }.first
+    XCTAssertNotNil(effectView?.layer?.mask)
+
+    // Also test empty preedit + empty candidate format + cornerRadius == 0 clearing back.layer?.mask.
+    let squareConfig = EdgeCaseBubbleConfig(
+      candidateFormat: "",
+      cornerRadius: 0,
+      hilitedCornerRadius: 0,
+      extraExpansion: 4,
+      translucency: true,
+      showPaging: false
+    )
+    panel.load(config: squareConfig, forDarkMode: false)
+    panel.load(config: squareConfig, forDarkMode: true)
+    panel.update(
+      preedit: "",
+      selRange: .empty,
+      caretPos: 0,
+      candidates: ["你"],
+      comments: [""],
+      labels: ["1"],
+      highlighted: 0,
+      page: 0,
+      lastPage: true,
+      update: true
+    )
+    XCTAssertNil(panel.contentView?.layer?.mask)
+    XCTAssertNil(effectView?.layer?.mask)
+  }
+
+  func testPagingClickRegionsAreClearedWhenArrowsHide() throws {
+    let panel = track(SquirrelPanel(position: NSRect(x: 160, y: 160, width: 40, height: 20)))
+    let pagingConfig = EdgeCaseBubbleConfig(
+      candidateFormat: "[label]. [candidate]",
+      cornerRadius: 8,
+      hilitedCornerRadius: 4,
+      extraExpansion: 0,
+      translucency: false,
+      showPaging: true
+    )
+    panel.load(config: pagingConfig, forDarkMode: false)
+    panel.load(config: pagingConfig, forDarkMode: true)
+    let spy = PanelInputSpy()
+    panel.inputController = spy
+
+    panel.update(
+      preedit: "ni",
+      selRange: NSRange(location: 0, length: 2),
+      caretPos: 2,
+      candidates: ["你", "拟", "泥"],
+      comments: ["", "", ""],
+      labels: ["1", "2", "3"],
+      highlighted: 0,
+      page: 1,
+      lastPage: false,
+      update: true
+    )
+
+    let bubble = try XCTUnwrap(panel.contentView.flatMap(findBubble))
+    var upHit: NSPoint?
+    var downHit: NSPoint?
+    let maxScanX = Int(ceil(bubble.currentTheme.pagingOffset)) + 4
+    let maxScanY = Int(ceil(bubble.bounds.height))
+    for x in stride(from: 1, to: max(2, maxScanX), by: 2) {
+      for y in stride(from: 1, to: max(2, maxScanY), by: 2) {
+        let point = NSPoint(x: CGFloat(x), y: CGFloat(y))
+        if let pagingUp = bubble.click(at: point).2 {
+          if pagingUp && upHit == nil { upHit = point }
+          if !pagingUp && downHit == nil { downHit = point }
+        }
+      }
+    }
+    let foundUp = try XCTUnwrap(upHit, "expected an active page-up hit region")
+    let foundDown = try XCTUnwrap(downHit, "expected an active page-down hit region")
+    XCTAssertEqual(bubble.click(at: foundUp).2, true)
+    XCTAssertEqual(bubble.click(at: foundDown).2, false)
+
+    // Update to a single page where arrows disappear: stale hit paths must be cleared.
+    panel.update(
+      preedit: "ni",
+      selRange: NSRange(location: 0, length: 2),
+      caretPos: 2,
+      candidates: ["你", "拟", "泥"],
+      comments: ["", "", ""],
+      labels: ["1", "2", "3"],
+      highlighted: 0,
+      page: 0,
+      lastPage: true,
+      update: true
+    )
+    XCTAssertNil(bubble.click(at: foundUp).2)
+    XCTAssertNil(bubble.click(at: foundDown).2)
+
+    // Turning show_paging off even on a multi-page menu must also clear hit paths and ignore clicks.
+    panel.update(
+      preedit: "ni",
+      selRange: NSRange(location: 0, length: 2),
+      caretPos: 2,
+      candidates: ["你", "拟", "泥"],
+      comments: ["", "", ""],
+      labels: ["1", "2", "3"],
+      highlighted: 0,
+      page: 1,
+      lastPage: false,
+      update: true
+    )
+    XCTAssertEqual(bubble.click(at: foundDown).2, false)
+
+    let noPagingConfig = EdgeCaseBubbleConfig(
+      candidateFormat: "[label]. [candidate]",
+      cornerRadius: 8,
+      hilitedCornerRadius: 4,
+      extraExpansion: 0,
+      translucency: false,
+      showPaging: false
+    )
+    panel.load(config: noPagingConfig, forDarkMode: false)
+    panel.load(config: noPagingConfig, forDarkMode: true)
+    panel.update(
+      preedit: "ni",
+      selRange: NSRange(location: 0, length: 2),
+      caretPos: 2,
+      candidates: ["你", "拟", "泥"],
+      comments: ["", "", ""],
+      labels: ["1", "2", "3"],
+      highlighted: 0,
+      page: 1,
+      lastPage: false,
+      update: true
+    )
+    XCTAssertNil(bubble.click(at: foundUp).2)
+    XCTAssertNil(bubble.click(at: foundDown).2)
+    for point in [foundUp, foundDown] {
+      let windowPoint = bubble.convert(point, to: nil)
+      if let down = NSEvent.mouseEvent(
+        with: .leftMouseDown,
+        location: windowPoint,
+        modifierFlags: [],
+        timestamp: 0,
+        windowNumber: panel.windowNumber,
+        context: nil,
+        eventNumber: 1,
+        clickCount: 1,
+        pressure: 1
+      ), let up = NSEvent.mouseEvent(
+        with: .leftMouseUp,
+        location: windowPoint,
+        modifierFlags: [],
+        timestamp: 0.01,
+        windowNumber: panel.windowNumber,
+        context: nil,
+        eventNumber: 1,
+        clickCount: 1,
+        pressure: 0
+      ) {
+        panel.sendEvent(down)
+        panel.sendEvent(up)
+      }
+    }
+    XCTAssertTrue(spy.pageCalls.isEmpty)
+  }
+
+  func testPreeditUTF8SelectionClampsOutOfRangeAndInvertedOffsets() {
+    let text = "你好😀abc"
+    // Negative and inverted offsets never construct a negative-length NSRange.
+    let inverted = ParetlyPreeditSelection.resolve(
+      in: text,
+      selStartUTF8: 10,
+      selEndUTF8: 3,
+      caretUTF8: -5
+    )
+    XCTAssertGreaterThanOrEqual(inverted.selRange.length, 0)
+    XCTAssertEqual(inverted.selRange, NSRange(location: 4, length: 0))
+    XCTAssertEqual(inverted.caretPos, 0)
+
+    // Offsets past text.utf8.count clamp to end of UTF-16 string.
+    let huge = ParetlyPreeditSelection.resolve(
+      in: text,
+      selStartUTF8: -99,
+      selEndUTF8: 999,
+      caretUTF8: 999
+    )
+    XCTAssertEqual(huge.selRange, NSRange(location: 0, length: text.utf16.count))
+    XCTAssertEqual(huge.caretPos, text.utf16.count)
+
+    // Mid-scalar UTF-8 byte offsets snap safely without negative lengths.
+    let midScalar = ParetlyPreeditSelection.resolve(
+      in: text,
+      selStartUTF8: 8,
+      selEndUTF8: 7,
+      caretUTF8: 5
+    )
+    XCTAssertGreaterThanOrEqual(midScalar.selRange.length, 0)
+    XCTAssertEqual(midScalar.selRange, NSRange(location: 2, length: 0))
+    XCTAssertEqual(midScalar.caretPos, 1)
+  }
+
   /// Level while the panel is not ordered in. A normal test host can drop
   /// `CGShieldingWindowLevel` once the window is on screen; the input method
   /// process does not. Hide-on-deactivate is checked either way.
@@ -496,6 +721,93 @@ final class ParetlyMenuBarTests: XCTestCase {
   }
 }
 
+private final class PanelInputSpy: SquirrelPanelInput {
+  var selectedIndices: [Int] = []
+  var pageCalls: [Bool] = []
+  var caretMoves: [Bool] = []
+
+  func selectCandidate(_ index: Int) -> Bool {
+    selectedIndices.append(index)
+    return true
+  }
+
+  func page(up: Bool) -> Bool {
+    pageCalls.append(up)
+    return true
+  }
+
+  func moveCaret(forward: Bool) -> Bool {
+    caretMoves.append(forward)
+    return true
+  }
+}
+
+private struct EdgeCaseBubbleConfig: SquirrelThemeConfig {
+  var candidateFormat: String
+  var cornerRadius: CGFloat
+  var hilitedCornerRadius: CGFloat
+  var extraExpansion: CGFloat
+  var translucency: Bool
+  var showPaging: Bool
+
+  func getBool(_ option: String) -> Bool? {
+    switch option {
+    case "style/translucency":
+      return translucency
+    case "style/show_paging":
+      return showPaging
+    default:
+      return nil
+    }
+  }
+
+  func getDouble(_ option: String) -> CGFloat? {
+    switch option {
+    case "style/corner_radius":
+      return cornerRadius
+    case "style/hilited_corner_radius":
+      return hilitedCornerRadius
+    case "style/surrounding_extra_expansion":
+      return extraExpansion
+    case "style/border_height", "style/border_width":
+      return 6
+    case "style/alpha":
+      return 1
+    default:
+      return nil
+    }
+  }
+
+  func getString(_ option: String) -> String? {
+    switch option {
+    case "style/color_scheme", "style/color_scheme_dark":
+      return "solid"
+    case "style/candidate_list_layout":
+      return "stacked"
+    case "style/candidate_format":
+      return candidateFormat
+    default:
+      return nil
+    }
+  }
+
+  func getColor(_ option: String, inSpace colorSpace: SquirrelTheme.RimeColorSpace) -> NSColor? {
+    if option.hasSuffix("/back_color") {
+      return NSColor(srgbRed: 0.12, green: 0.13, blue: 0.16, alpha: 0.9)
+    }
+    if option.hasSuffix("/candidate_back_color") {
+      return NSColor(srgbRed: 0.2, green: 0.22, blue: 0.25, alpha: 1)
+    }
+    if option.hasSuffix("/hilited_candidate_back_color") {
+      return NSColor(srgbRed: 0.0, green: 0.48, blue: 1.0, alpha: 1)
+    }
+    if option.hasSuffix("text_color") {
+      return .white
+    }
+    return nil
+  }
+}
+
 private struct RoundedBubbleConfig: SquirrelThemeConfig {
   func getBool(_ option: String) -> Bool? {
     option == "style/translucency" ? false : nil
@@ -636,6 +948,113 @@ final class ParetlyCaretRectTests: XCTestCase {
     XCTAssertTrue(primary.contains(otherScreen.rect.origin))
     XCTAssertEqual(otherScreen.rect.origin.x, 200, accuracy: 0.1)
     XCTAssertNotEqual(otherScreen.rect.origin.x, 1100, accuracy: 0.1)
+  }
+
+  func testStackedDualDisplaysUsePrimaryHeightInsteadOfMaxY() {
+    let primaryBottom = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+    let secondaryAbove = NSRect(x: 0, y: 1080, width: 1440, height: 900)
+    let screens = [primaryBottom, secondaryAbove]
+
+    XCTAssertEqual(ParetlyCaretRect.primaryDisplayHeight(screens: screens), 1080, accuracy: 0.1)
+    XCTAssertEqual(
+      ParetlyCaretRect.primaryDisplayHeight(screens: [secondaryAbove, primaryBottom]),
+      1080,
+      accuracy: 0.1
+    )
+
+    // A window on the primary display (CG origin 100, 200, size 800x600) must stay on primaryBottom.
+    let primaryCG = CGRect(x: 100, y: 200, width: 800, height: 600)
+    let primaryAppKit = ParetlyCaretRect.appKitRect(primaryCG, primaryHeight: 1080)
+    XCTAssertEqual(primaryAppKit, NSRect(x: 100, y: 280, width: 800, height: 600))
+    XCTAssertTrue(primaryBottom.contains(primaryAppKit))
+    XCTAssertFalse(secondaryAbove.intersects(primaryAppKit))
+
+    // A window on the upper display has negative CG Y (-700) and converts into secondaryAbove.
+    let upperCG = CGRect(x: 120, y: -700, width: 800, height: 500)
+    let upperAppKit = ParetlyCaretRect.appKitRect(upperCG, screens: screens)
+    XCTAssertEqual(upperAppKit, NSRect(x: 120, y: 1280, width: 800, height: 500))
+    XCTAssertTrue(secondaryAbove.contains(upperAppKit))
+
+    // foreignWindowFrames prefers frontmostPID and returns all normal layer-0 windows of that app.
+    let windowInfo: [[String: Any]] = [
+      [
+        kCGWindowOwnerPID as String: 101,
+        kCGWindowLayer as String: 0,
+        kCGWindowBounds as String: ["X": 80.0, "Y": -650.0, "Width": 500.0, "Height": 400.0]
+      ],
+      [
+        kCGWindowOwnerPID as String: 202,
+        kCGWindowLayer as String: 0,
+        kCGWindowBounds as String: ["X": 120.0, "Y": -700.0, "Width": 800.0, "Height": 500.0]
+      ],
+      [
+        kCGWindowOwnerPID as String: 202,
+        kCGWindowLayer as String: 0,
+        kCGWindowBounds as String: ["X": 100.0, "Y": 200.0, "Width": 800.0, "Height": 600.0]
+      ],
+      [
+        kCGWindowOwnerPID as String: 202,
+        kCGWindowLayer as String: 3,
+        kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 300.0, "Height": 300.0]
+      ]
+    ]
+    let collected = ParetlyCaretRect.foreignWindowFrames(
+      from: windowInfo,
+      screens: screens,
+      frontmostPID: 202,
+      excludingPID: 999
+    )
+    XCTAssertEqual(collected, [upperAppKit, primaryAppKit])
+  }
+
+  func testSwitchingWindowsOnTheSameScreenDoesNotReuseStaleLastValidCaret() {
+    let screens = [primary, secondary]
+    let leftWindow = NSRect(x: 840, y: 100, width: 520, height: 680)
+    let rightWindow = NSRect(x: 1560, y: 100, width: 600, height: 680)
+
+    let first = ParetlyCaretRect.resolve(
+      client: NSRect(x: 960, y: 420, width: 1, height: 18),
+      screens: screens,
+      lastValid: nil,
+      mouse: NSPoint(x: 960, y: 420),
+      clientWindows: [leftWindow]
+    )
+    XCTAssertEqual(first.lastValid?.origin.x ?? -1, 960, accuracy: 0.1)
+
+    // Switch to another window on the same display that returns a zero caret.
+    let switchedWithPointer = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: first.lastValid,
+      mouse: NSPoint(x: 1750, y: 360),
+      clientWindows: [rightWindow]
+    )
+    XCTAssertEqual(switchedWithPointer.rect.origin.x, 1750, accuracy: 0.1)
+    XCTAssertEqual(switchedWithPointer.rect.origin.y, 360, accuracy: 0.1)
+    XCTAssertNil(switchedWithPointer.lastValid)
+
+    // Even if the mouse pointer stayed over the old window, Cmd-Tabbing to rightWindow must not reuse leftWindow's caret.
+    let switchedViaKeyboard = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: first.lastValid,
+      mouse: NSPoint(x: 960, y: 420),
+      clientWindows: [rightWindow]
+    )
+    XCTAssertTrue(rightWindow.contains(switchedViaKeyboard.rect.origin), "\(switchedViaKeyboard.rect)")
+    XCTAssertNotEqual(switchedViaKeyboard.rect.origin.x, 960, accuracy: 0.1)
+    XCTAssertNil(switchedViaKeyboard.lastValid)
+
+    // Same app with two windows on the same display: clicking into rightWindow (frontmost) drops leftWindow's stale caret.
+    let sameAppSecondWindow = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: first.lastValid,
+      mouse: NSPoint(x: 1750, y: 360),
+      clientWindows: [rightWindow, leftWindow]
+    )
+    XCTAssertEqual(sameAppSecondWindow.rect.origin.x, 1750, accuracy: 0.1)
+    XCTAssertNil(sameAppSecondWindow.lastValid)
   }
 
   func testZeroCaretStillShowsThePanelOnAScreen() {
