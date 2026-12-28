@@ -250,6 +250,67 @@ enum ParetlyThemeDocument {
     return ThemeLoadResult(schemes: merged.map(makeScheme), baseline: baseline, effective: effective)
   }
 
+  /// Merges raw `style` and `preset_color_schemes` dictionaries directly from
+  /// YAML text and `patch:` entries without filling missing keys from
+  /// `ThemeSettings.fallback` (matching librime's `SquirrelConfig` lookups).
+  static func mergedRawConfig(
+    bundledYAML: String,
+    userYAML: String? = nil,
+    customYAML: String? = nil
+  ) -> (style: [String: YamlScalar], schemes: [String: [String: YamlScalar]]) {
+    var style = parseStyle(bundledYAML)
+    if let userYAML {
+      for (key, value) in parseStyle(userYAML) {
+        if value == .null {
+          style.removeValue(forKey: key)
+        } else {
+          style[key] = value
+        }
+      }
+    }
+    let mergedSchemes = mergeSchemes(
+      base: parseSchemes(bundledYAML),
+      overlay: userYAML.map(parseSchemes) ?? []
+    )
+    var schemes: [String: [String: YamlScalar]] = [:]
+    for scheme in mergedSchemes {
+      schemes[scheme.id] = scheme.fields
+    }
+    let patch = indexPatch(customYAML ?? "")
+    for entry in patch.entries {
+      if entry.path == "style", entry.value == .null {
+        style.removeAll()
+        continue
+      }
+      if entry.path.hasPrefix("style/") {
+        let field = String(entry.path.dropFirst("style/".count))
+        guard !field.isEmpty else { continue }
+        if entry.value == .null {
+          style.removeValue(forKey: field)
+        } else {
+          style[field] = entry.value
+        }
+        continue
+      }
+      if entry.path.hasPrefix("preset_color_schemes/") {
+        let parts = entry.path.split(separator: "/").map(String.init)
+        if parts.count == 2, entry.value == .null {
+          schemes.removeValue(forKey: parts[1])
+        } else if parts.count >= 3 {
+          let schemeID = parts[1]
+          guard !schemeID.isEmpty, schemeID != "+" else { continue }
+          let field = parts.dropFirst(2).joined(separator: "/")
+          if entry.value == .null {
+            schemes[schemeID]?.removeValue(forKey: field)
+          } else {
+            schemes[schemeID, default: [:]][field] = entry.value
+          }
+        }
+      }
+    }
+    return (style: style, schemes: schemes)
+  }
+
   /// Keys whose edited value differs from the value loaded into the window.
   /// A key that returns to the pre-patch baseline is removed; other patches are not listed.
   static func changedPatchEdits(baseline: ThemeSettings, loaded: ThemeSettings, edited: ThemeSettings) -> [String: PatchEdit] {
@@ -365,6 +426,11 @@ enum ParetlyThemeDocument {
     if index.hasAnchorOrAlias {
       throw ThemeDocumentError.unsupportedCustomYAML(
         "paretly.custom.yaml contains YAML anchors or aliases and cannot be safely rewritten."
+      )
+    }
+    if index.hasMultilineQuotedOrFlowConstruct {
+      throw ThemeDocumentError.unsupportedCustomYAML(
+        "paretly.custom.yaml contains multiline quoted scalars or multiline flow collections and cannot be safely rewritten."
       )
     }
     guard index.patchHeader != nil, !index.hasUnsupportedPatchStructure else {
@@ -558,6 +624,7 @@ private extension ParetlyThemeDocument {
     var patchHeader: Int?
     var hasUnsupportedPatchStructure: Bool
     var hasAnchorOrAlias: Bool
+    var hasMultilineQuotedOrFlowConstruct: Bool
     var blockScalarBodyLines: Set<Int>
     var entries: [PatchEntry]
     var maps: [PatchMap]
@@ -809,6 +876,10 @@ private extension ParetlyThemeDocument {
     let lines = YamlText.normalizedLines(text)
     let blockScalarBodyLines = YamlText.blockScalarBodyLineIndices(in: lines)
     let hasAnchorOrAlias = YamlText.containsAnchorOrAlias(in: lines, skipping: blockScalarBodyLines)
+    let hasMultilineQuotedOrFlowConstruct = YamlText.containsUnclosedQuoteOrFlowCollection(
+      in: lines,
+      skipping: blockScalarBodyLines
+    )
     var patchHeaders: [Int] = []
     var hasNonBlockTopLevelPatch = false
     for (idx, line) in lines.enumerated() {
@@ -831,6 +902,7 @@ private extension ParetlyThemeDocument {
         patchHeader: nil,
         hasUnsupportedPatchStructure: hasNonBlockTopLevelPatch,
         hasAnchorOrAlias: hasAnchorOrAlias,
+        hasMultilineQuotedOrFlowConstruct: hasMultilineQuotedOrFlowConstruct,
         blockScalarBodyLines: blockScalarBodyLines,
         entries: [],
         maps: []
@@ -915,6 +987,7 @@ private extension ParetlyThemeDocument {
       patchHeader: header,
       hasUnsupportedPatchStructure: hasUnsupported,
       hasAnchorOrAlias: hasAnchorOrAlias,
+      hasMultilineQuotedOrFlowConstruct: hasMultilineQuotedOrFlowConstruct,
       blockScalarBodyLines: blockScalarBodyLines,
       entries: entries,
       maps: maps
@@ -1453,6 +1526,172 @@ private enum YamlText {
       }
     }
     return false
+  }
+
+  static func containsUnclosedQuoteOrFlowCollection(in lines: [String], skipping blockBodyLines: Set<Int>) -> Bool {
+    for (idx, line) in lines.enumerated() {
+      if blockBodyLines.contains(idx) { continue }
+      if isBlank(line) || isCommentLine(line) { continue }
+      if lineHasUnclosedQuoteOrFlowCollection(line) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private static func lineHasUnclosedQuoteOrFlowCollection(_ line: String) -> Bool {
+    var inSingleQuote = false
+    var inDoubleQuote = false
+    var escaped = false
+    var flowStack: [Character] = []
+    var atNodeStart = true
+    var justClosedQuote = false
+    var prevChar: Character?
+    var index = line.startIndex
+
+    while index < line.endIndex {
+      let ch = line[index]
+      if inDoubleQuote {
+        if escaped {
+          escaped = false
+        } else if ch == "\\" {
+          escaped = true
+        } else if ch == "\"" {
+          inDoubleQuote = false
+          justClosedQuote = true
+        }
+        prevChar = ch
+        index = line.index(after: index)
+        continue
+      }
+      if inSingleQuote {
+        if ch == "'" {
+          let next = line.index(after: index)
+          if next < line.endIndex, line[next] == "'" {
+            prevChar = "'"
+            index = line.index(after: next)
+            continue
+          }
+          inSingleQuote = false
+          justClosedQuote = true
+        }
+        prevChar = ch
+        index = line.index(after: index)
+        continue
+      }
+
+      if ch == "#", prevChar == nil || prevChar == " " || prevChar == "\t" {
+        break
+      }
+
+      if ch == " " || ch == "\t" {
+        prevChar = ch
+        index = line.index(after: index)
+        continue
+      }
+
+      if !flowStack.isEmpty {
+        if ch == "{" || ch == "[" {
+          flowStack.append(ch)
+          atNodeStart = true
+          justClosedQuote = false
+          prevChar = ch
+          index = line.index(after: index)
+          continue
+        }
+        if ch == "}" {
+          guard flowStack.last == "{" else { return true }
+          flowStack.removeLast()
+          atNodeStart = false
+          justClosedQuote = false
+          prevChar = ch
+          index = line.index(after: index)
+          continue
+        }
+        if ch == "]" {
+          guard flowStack.last == "[" else { return true }
+          flowStack.removeLast()
+          atNodeStart = false
+          justClosedQuote = false
+          prevChar = ch
+          index = line.index(after: index)
+          continue
+        }
+        if ch == "," {
+          atNodeStart = true
+          justClosedQuote = false
+          prevChar = ch
+          index = line.index(after: index)
+          continue
+        }
+      }
+
+      if ch == ":" {
+        let next = line.index(after: index)
+        let nextIsSpaceOrEnd = (next == line.endIndex) || line[next] == " " || line[next] == "\t"
+        let nextIsFlowDelimiter = !flowStack.isEmpty && next < line.endIndex
+          && (line[next] == "," || line[next] == "]" || line[next] == "}")
+        if justClosedQuote || nextIsSpaceOrEnd || nextIsFlowDelimiter {
+          atNodeStart = true
+          justClosedQuote = false
+          prevChar = ch
+          index = next
+          continue
+        }
+      }
+
+      justClosedQuote = false
+
+      if atNodeStart {
+        if ch == "-" || ch == "?" {
+          let next = line.index(after: index)
+          if next == line.endIndex || line[next] == " " || line[next] == "\t" {
+            prevChar = ch
+            index = next
+            continue
+          }
+        }
+        if ch == "!" || ch == "&" {
+          var cursor = line.index(after: index)
+          while cursor < line.endIndex, line[cursor] != " ", line[cursor] != "\t" {
+            if !flowStack.isEmpty, line[cursor] == "," || line[cursor] == "]" || line[cursor] == "}" {
+              break
+            }
+            cursor = line.index(after: cursor)
+          }
+          prevChar = line[line.index(before: cursor)]
+          index = cursor
+          continue
+        }
+        if ch == "\"" {
+          inDoubleQuote = true
+          atNodeStart = false
+          prevChar = ch
+          index = line.index(after: index)
+          continue
+        }
+        if ch == "'" {
+          inSingleQuote = true
+          atNodeStart = false
+          prevChar = ch
+          index = line.index(after: index)
+          continue
+        }
+        if ch == "{" || ch == "[" {
+          flowStack.append(ch)
+          atNodeStart = true
+          prevChar = ch
+          index = line.index(after: index)
+          continue
+        }
+      }
+
+      atNodeStart = false
+      prevChar = ch
+      index = line.index(after: index)
+    }
+
+    return inDoubleQuote || inSingleQuote || !flowStack.isEmpty
   }
 
   private static func lineContainsAnchorOrAlias(_ line: String) -> Bool {

@@ -200,8 +200,13 @@ enum ParetlyCaretRect {
     mouse: NSPoint,
     clientWindows: [NSRect]
   ) -> Bool {
-    let activeWindows = frontClientWindow(in: clientWindows).map { [$0] } ?? []
+    let frontWindow = frontClientWindow(in: clientWindows)
+    let activeWindows = frontWindow.map { [$0] } ?? []
     guard isUsable(lastValid, screens: screens, clientWindows: activeWindows) else {
+      return false
+    }
+    if let frontWindow,
+       !frontWindow.contains(lastValid.origin) || !frontWindow.intersects(normalized(lastValid)) {
       return false
     }
     let typing = typingScreen(screens: screens, mouse: mouse, clientWindows: activeWindows)
@@ -219,7 +224,7 @@ enum ParetlyCaretRect {
     }
     if let window = frontWindow, screen.intersects(window) {
       let visible = screen.intersection(window)
-      if screen.contains(mouse), visible.insetBy(dx: -30, dy: -30).contains(mouse) {
+      if screen.contains(mouse), visible.contains(mouse) {
         return NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
       }
       let x = min(max(visible.midX, screen.minX + 8), max(screen.minX + 8, screen.maxX - 8))

@@ -67,6 +67,8 @@ final class SquirrelPanel: NSPanel {
   var inputController: SquirrelPanelInput?
 
   var position: NSRect
+  /// Optional screen frame list injected by multi-display boundary unit tests.
+  var screenFramesForTesting: [NSRect]?
   private var screenRect: NSRect = .zero
   private var maxHeight: CGFloat = 0
 
@@ -131,6 +133,64 @@ final class SquirrelPanel: NSPanel {
     // Nonactivating panels start with hidesOnDeactivate == false. Keep it
     // that way, and join every Space: this panel is shown while another app is key.
     placeForCurrentClient()
+  }
+
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    if screenFramesForTesting != nil {
+      return frameRect
+    }
+    return super.constrainFrameRect(frameRect, to: screen)
+  }
+
+  /// Resolves the active screen frame for a caret `position`:
+  /// 1. Prefer a screen that strictly contains `position.origin` (0pt tolerance).
+  /// 2. Otherwise pick the screen with the largest intersection area with `position`.
+  /// 3. Only when both miss, fall back to a 2pt edge tolerance (`insetBy(dx: -2, dy: -2)`).
+  static func screenFrame(
+    for position: NSRect,
+    in screens: [NSRect],
+    mainScreen: NSRect? = nil,
+    fallback: NSRect = NSRect(x: 0, y: 0, width: 1440, height: 900)
+  ) -> NSRect {
+    if position.origin.x.isFinite, position.origin.y.isFinite {
+      if let exact = screens.first(where: { $0.contains(position.origin) }) {
+        return exact
+      }
+      let width = (position.size.width.isFinite && position.size.width > 0) ? position.size.width : 1
+      let height = (position.size.height.isFinite && position.size.height > 0) ? position.size.height : 1
+      let probe = NSRect(origin: position.origin, size: NSSize(width: width, height: height))
+      var bestScreen: NSRect?
+      var bestArea: CGFloat = 0
+      for screen in screens {
+        let piece = screen.intersection(probe)
+        guard !piece.isNull else { continue }
+        let area = piece.width * piece.height
+        if area > bestArea {
+          bestArea = area
+          bestScreen = screen
+        }
+      }
+      if let bestScreen {
+        return bestScreen
+      }
+      let nearMatches = screens.filter { $0.insetBy(dx: -2, dy: -2).contains(position.origin) }
+      if let axisMatch = nearMatches.first(where: {
+        ($0.minX <= position.origin.x && position.origin.x < $0.maxX)
+          || ($0.minY <= position.origin.y && position.origin.y < $0.maxY)
+      }) {
+        return axisMatch
+      }
+      if let near = nearMatches.first {
+        return near
+      }
+    }
+    if let main = mainScreen ?? screens.first, main.width >= 2, main.height >= 2 {
+      return main
+    }
+    if fallback.width >= 2, fallback.height >= 2 {
+      return fallback
+    }
+    return NSRect(x: 0, y: 0, width: 1440, height: 900)
   }
 
   var linear: Bool {
@@ -664,21 +724,19 @@ private extension SquirrelPanel {
   }
 
   func currentScreen() {
-    let screens = NSScreen.screens
-    if position.origin.x.isFinite, position.origin.y.isFinite,
-       let screen = screens.first(where: { $0.frame.insetBy(dx: -2, dy: -2).contains(position.origin) }) {
-      screenRect = screen.frame
-      return
-    }
-    if let screen = NSScreen.main ?? screens.first {
-      screenRect = screen.frame
-      return
-    }
-    // No display list (or a NaN caret). A zero screen rect makes the panel
-    // size zero, which is an invisible candidate window.
-    if screenRect.width < 2 || screenRect.height < 2 {
-      screenRect = NSRect(x: 0, y: 0, width: 1440, height: 900)
-    }
+    let frames = screenFramesForTesting ?? NSScreen.screens.map(\.frame)
+    let mainFrame = screenFramesForTesting != nil
+      ? screenFramesForTesting?.first
+      : (NSScreen.main?.frame ?? frames.first)
+    let fallback = (screenRect.width >= 2 && screenRect.height >= 2)
+      ? screenRect
+      : NSRect(x: 0, y: 0, width: 1440, height: 900)
+    screenRect = Self.screenFrame(
+      for: position,
+      in: frames,
+      mainScreen: mainFrame,
+      fallback: fallback
+    )
   }
 
   func maxTextWidth() -> CGFloat {
