@@ -124,19 +124,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copyleft, RIME Developers"
+            "value" : "Copyright © 2026 Paretly contributors. Licensed under GPL-3.0."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "式恕堂 版权所无"
+            "value" : "版权所有 © 2026 Paretly 贡献者。以 GPL-3.0 许可发布。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "式恕堂 版權所無"
+            "value" : "版權所有 © 2026 Paretly 貢獻者。以 GPL-3.0 授權釋出。"
           }
         }
       }

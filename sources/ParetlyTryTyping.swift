@@ -17,6 +17,7 @@ final class ParetlyTryTyping: SquirrelPanelInput {
 
   private var editor: NSTextView?
   private var committed = ""
+  private var currentPreedit = ""
   private var active = false
   private var session: RimeSessionId = 0
   private var schemaId = ""
@@ -32,6 +33,7 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     // so the candidate panel is allowed to show again.
     if !active || self.editor !== editor {
       committed = editor.string
+      currentPreedit = ""
       active = true
     }
     self.editor = editor
@@ -40,6 +42,7 @@ final class ParetlyTryTyping: SquirrelPanelInput {
   func end() {
     guard active else { return }
     active = false
+    currentPreedit = ""
     editor?.string = committed
     hidePanelIfOurs()
     destroySession()
@@ -63,6 +66,7 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     schemaId = cleared.schemaId
     inlinePreedit = cleared.inlinePreedit
     active = cleared.active
+    currentPreedit = ""
     showField(preedit: "", caretInPreedit: 0, inline: false)
     hidePanelIfOurs()
   }
@@ -73,10 +77,17 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     // text view can keep receiving keys without another becomeFirstResponder.
     // showPanel refuses to run unless active, which is the missing bubble.
     begin(editor: editor)
+    let hadPreedit = hasUncommittedPreedit()
+    if !hadPreedit {
+      committed = editor.string
+    }
+    let priorSelection = editor.selectedRange()
     guard ensureSession() else { return false }
     syncPanelOptions()
     let consumed = process(event)
-    refresh()
+    if consumed || hadPreedit {
+      refresh()
+    }
     if consumed {
       return true
     }
@@ -92,11 +103,59 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     if event.keyCode == 36 || event.keyCode == 76 {
       return true
     }
-    return insertUnhandled(event)
+    return insertUnhandled(event, selectedRange: priorSelection)
+  }
+
+  func paste(_ text: String, in editor: NSTextView) {
+    begin(editor: editor)
+    let clean = ParetlyCommittedTextEdit.sanitizeSingleLine(text)
+    guard !clean.isEmpty else { return }
+    if hasUncommittedPreedit() {
+      if session != 0 {
+        _ = rimeAPI.process_key(session, Int32(XK_Escape), 0)
+        refresh()
+      }
+      committed += clean
+      showField(preedit: "", caretInPreedit: 0, inline: false)
+      hidePanelIfOurs()
+      return
+    }
+    committed = editor.string
+    let edit = ParetlyCommittedTextEdit.replace(
+      in: committed,
+      selectedRange: editor.selectedRange(),
+      with: clean
+    )
+    committed = edit.text
+    showField(preedit: "", caretInPreedit: 0, inline: false, committedCaretUTF16: edit.caretUTF16)
+    hidePanelIfOurs()
+  }
+
+  func cutSelection(in editor: NSTextView) {
+    begin(editor: editor)
+    if hasUncommittedPreedit() {
+      if session != 0 {
+        _ = rimeAPI.process_key(session, Int32(XK_Escape), 0)
+      }
+      showField(preedit: "", caretInPreedit: 0, inline: false)
+      hidePanelIfOurs()
+      return
+    }
+    committed = editor.string
+    let selected = editor.selectedRange()
+    guard selected.length > 0 else { return }
+    let edit = ParetlyCommittedTextEdit.replace(in: committed, selectedRange: selected, with: "")
+    committed = edit.text
+    showField(preedit: "", caretInPreedit: 0, inline: false, committedCaretUTF16: edit.caretUTF16)
+    hidePanelIfOurs()
   }
 
   func insertRaw(_ text: String) {
-    let clean = text.replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\r", with: "")
+    if let editor {
+      paste(text, in: editor)
+      return
+    }
+    let clean = ParetlyCommittedTextEdit.sanitizeSingleLine(text)
     guard !clean.isEmpty else { return }
     if session != 0 {
       _ = rimeAPI.process_key(session, Int32(XK_Escape), 0)
@@ -111,7 +170,7 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     if session != 0 {
       _ = rimeAPI.process_key(session, Int32(XK_Escape), 0)
     }
-    committed = text.replacingOccurrences(of: "\n", with: "")
+    committed = ParetlyCommittedTextEdit.sanitizeSingleLine(text)
     showField(preedit: "", caretInPreedit: 0, inline: false)
     hidePanelIfOurs()
   }
@@ -296,12 +355,30 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     return menu
   }
 
-  private func showField(preedit: String, caretInPreedit: Int, inline: Bool) {
+  private func hasUncommittedPreedit() -> Bool {
+    if !currentPreedit.isEmpty {
+      return true
+    }
+    if session != 0, let input = rimeAPI.get_input(session), input.pointee != 0 {
+      return true
+    }
+    return false
+  }
+
+  private func showField(
+    preedit: String,
+    caretInPreedit: Int,
+    inline: Bool,
+    committedCaretUTF16: Int? = nil
+  ) {
+    currentPreedit = preedit
     guard let editor else { return }
     let display = inline ? committed + preedit : committed
     let caret: Int
-    if inline {
+    if inline, !preedit.isEmpty {
       caret = (committed as NSString).length + min(max(0, caretInPreedit), (preedit as NSString).length)
+    } else if let committedCaretUTF16 {
+      caret = min(max(0, committedCaretUTF16), (display as NSString).length)
     } else {
       caret = (display as NSString).length
     }
@@ -391,18 +468,25 @@ final class ParetlyTryTyping: SquirrelPanelInput {
     return window.frame
   }
 
-  private func insertUnhandled(_ event: NSEvent) -> Bool {
-    if event.keyCode == 51 || event.keyCode == 117 {
-      guard !committed.isEmpty else { return true }
-      committed.removeLast()
-      showField(preedit: "", caretInPreedit: 0, inline: false)
+  private func insertUnhandled(_ event: NSEvent, selectedRange: NSRange) -> Bool {
+    if event.keyCode == 51 {
+      let edit = ParetlyCommittedTextEdit.deleteBackward(in: committed, selectedRange: selectedRange)
+      committed = edit.text
+      showField(preedit: "", caretInPreedit: 0, inline: false, committedCaretUTF16: edit.caretUTF16)
+      return true
+    }
+    if event.keyCode == 117 {
+      let edit = ParetlyCommittedTextEdit.deleteForward(in: committed, selectedRange: selectedRange)
+      committed = edit.text
+      showField(preedit: "", caretInPreedit: 0, inline: false, committedCaretUTF16: edit.caretUTF16)
       return true
     }
     guard let text = event.characters, !text.isEmpty else { return false }
     let printable = text.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value < 0xF700 }
     guard printable else { return false }
-    committed.append(contentsOf: text)
-    showField(preedit: "", caretInPreedit: 0, inline: false)
+    let edit = ParetlyCommittedTextEdit.replace(in: committed, selectedRange: selectedRange, with: text)
+    committed = edit.text
+    showField(preedit: "", caretInPreedit: 0, inline: false, committedCaretUTF16: edit.caretUTF16)
     return true
   }
 }

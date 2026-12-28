@@ -154,11 +154,11 @@ struct ThemeSettings: Equatable {
         candidateListLayout = text
       }
     case .fontPoint:
-      if let number = Self.integer(value) { fontPoint = number }
+      if let number = Self.integer(value), (1...200).contains(number) { fontPoint = number }
     case .labelFontPoint:
-      if let number = Self.integer(value) { labelFontPoint = number }
+      if let number = Self.integer(value), (1...200).contains(number) { labelFontPoint = number }
     case .cornerRadius:
-      if let number = Self.integer(value) { cornerRadius = number }
+      if let number = Self.integer(value), (0...100).contains(number) { cornerRadius = number }
     }
   }
 
@@ -253,10 +253,43 @@ enum ParetlyThemeDocument {
   /// Keys whose edited value differs from the value loaded into the window.
   /// A key that returns to the pre-patch baseline is removed; other patches are not listed.
   static func changedPatchEdits(baseline: ThemeSettings, loaded: ThemeSettings, edited: ThemeSettings) -> [String: PatchEdit] {
+    changedPatchEdits(
+      baseline: baseline,
+      loaded: loaded,
+      edited: edited,
+      activeSchemes: [],
+      explicitKeys: []
+    )
+  }
+
+  /// Computes minimal `patch:` edits while accounting for per-scheme metric
+  /// defaults (`candidate_list_layout`, `font_point`, `label_font_point`,
+  /// `corner_radius`) on the active light/dark schemes. Whenever an active
+  /// scheme defines one of those keys with a value different from `edited`,
+  /// modifying or explicitly assigning that key emits `.set(editedValue)`
+  /// instead of `.remove` or skipping so the preset cannot shadow the user's choice.
+  static func changedPatchEdits(
+    baseline: ThemeSettings,
+    loaded: ThemeSettings,
+    edited: ThemeSettings,
+    activeSchemes: [ThemeScheme],
+    explicitKeys: Set<ThemeSettingKey> = []
+  ) -> [String: PatchEdit] {
     var edits: [String: PatchEdit] = [:]
     for key in ThemeSettingKey.allCases {
       let editedValue = edited.scalar(for: key)
-      if loaded.scalar(for: key) == editedValue { continue }
+      let loadedValue = loaded.scalar(for: key)
+      let wasModifiedOrExplicit = (loadedValue != editedValue) || explicitKeys.contains(key)
+      if !wasModifiedOrExplicit {
+        continue
+      }
+      if activeSchemeConflicts(key: key, edited: edited, activeSchemes: activeSchemes) {
+        edits[key.rawValue] = .set(editedValue)
+        continue
+      }
+      if loadedValue == editedValue {
+        continue
+      }
       if editedValue == baseline.scalar(for: key) {
         edits[key.rawValue] = .remove
       } else {
@@ -329,6 +362,11 @@ enum ParetlyThemeDocument {
       return hasSet ? renderNewFile(edits: edits) : nil
     }
     let index = indexPatch(original ?? "")
+    if index.hasAnchorOrAlias {
+      throw ThemeDocumentError.unsupportedCustomYAML(
+        "paretly.custom.yaml contains YAML anchors or aliases and cannot be safely rewritten."
+      )
+    }
     guard index.patchHeader != nil, !index.hasUnsupportedPatchStructure else {
       throw ThemeDocumentError.unsupportedCustomYAML(
         "paretly.custom.yaml does not contain a safely editable block-level patch mapping."
@@ -519,6 +557,8 @@ private extension ParetlyThemeDocument {
     var lines: [String]
     var patchHeader: Int?
     var hasUnsupportedPatchStructure: Bool
+    var hasAnchorOrAlias: Bool
+    var blockScalarBodyLines: Set<Int>
     var entries: [PatchEntry]
     var maps: [PatchMap]
   }
@@ -651,6 +691,73 @@ private extension ParetlyThemeDocument {
     return nil
   }
 
+  static func numericScalarValue(_ value: YamlScalar) -> Double? {
+    switch value {
+    case .int(let number):
+      return Double(number)
+    case .double(let number):
+      return number.isFinite ? number : nil
+    case .string(let text):
+      guard let number = Double(text.trimmingCharacters(in: .whitespaces)), number.isFinite else {
+        return nil
+      }
+      return number
+    default:
+      return nil
+    }
+  }
+
+  static func activeSchemeConflicts(
+    key: ThemeSettingKey,
+    edited: ThemeSettings,
+    activeSchemes: [ThemeScheme]
+  ) -> Bool {
+    switch key {
+    case .colorScheme, .colorSchemeDark:
+      return false
+    case .candidateListLayout:
+      return activeSchemes.contains { scheme in
+        guard let raw = scheme.fields["candidate_list_layout"], raw != .null else {
+          return false
+        }
+        return raw != .string(edited.candidateListLayout)
+      }
+    case .fontPoint:
+      let target = Double(edited.fontPoint)
+      return activeSchemes.contains { scheme in
+        guard let raw = scheme.fields["font_point"], raw != .null else {
+          return false
+        }
+        guard let schemeNumber = numericScalarValue(raw) else {
+          return true
+        }
+        return schemeNumber != target
+      }
+    case .labelFontPoint:
+      let target = Double(edited.labelFontPoint)
+      return activeSchemes.contains { scheme in
+        guard let raw = scheme.fields["label_font_point"], raw != .null else {
+          return false
+        }
+        guard let schemeNumber = numericScalarValue(raw) else {
+          return true
+        }
+        return schemeNumber != target
+      }
+    case .cornerRadius:
+      let target = Double(edited.cornerRadius)
+      return activeSchemes.contains { scheme in
+        guard let raw = scheme.fields["corner_radius"], raw != .null else {
+          return false
+        }
+        guard let schemeNumber = numericScalarValue(raw) else {
+          return true
+        }
+        return schemeNumber != target
+      }
+    }
+  }
+
   static func isEffectiveStyleOverride(key: ThemeSettingKey, value: YamlScalar) -> Bool {
     switch key {
     case .colorScheme, .colorSchemeDark:
@@ -659,24 +766,27 @@ private extension ParetlyThemeDocument {
     case .candidateListLayout:
       if case .string(let text) = value { return text == "linear" || text == "stacked" }
       return false
-    case .fontPoint, .labelFontPoint, .cornerRadius:
-      switch value {
-      case .int:
-        return true
-      case .double(let number):
-        return number.isFinite
-      case .string(let text):
-        if let number = Double(text) { return number.isFinite }
-        return false
-      default:
-        return false
-      }
+    case .fontPoint, .labelFontPoint:
+      guard let number = numericScalarValue(value) else { return false }
+      return (1.0...200.0).contains(number)
+    case .cornerRadius:
+      guard let number = numericScalarValue(value) else { return false }
+      return (0.0...100.0).contains(number)
     }
   }
 
-  static func blockChildState(after lineIndex: Int, parentIndent: Int, in lines: [String]) -> BlockChildState {
+  static func blockChildState(
+    after lineIndex: Int,
+    parentIndent: Int,
+    in lines: [String],
+    blockScalarBodyLines: Set<Int>
+  ) -> BlockChildState {
     var cursor = lineIndex + 1
     while cursor < lines.count {
+      if blockScalarBodyLines.contains(cursor) {
+        cursor += 1
+        continue
+      }
       let line = lines[cursor]
       if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
         cursor += 1
@@ -697,9 +807,12 @@ private extension ParetlyThemeDocument {
 
   static func indexPatch(_ text: String) -> PatchIndex {
     let lines = YamlText.normalizedLines(text)
+    let blockScalarBodyLines = YamlText.blockScalarBodyLineIndices(in: lines)
+    let hasAnchorOrAlias = YamlText.containsAnchorOrAlias(in: lines, skipping: blockScalarBodyLines)
     var patchHeaders: [Int] = []
     var hasNonBlockTopLevelPatch = false
     for (idx, line) in lines.enumerated() {
+      if blockScalarBodyLines.contains(idx) { continue }
       if YamlText.isBlank(line) || YamlText.isCommentLine(line) { continue }
       if YamlText.indentWidth(line) == 0 {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -717,12 +830,19 @@ private extension ParetlyThemeDocument {
         lines: lines,
         patchHeader: nil,
         hasUnsupportedPatchStructure: hasNonBlockTopLevelPatch,
+        hasAnchorOrAlias: hasAnchorOrAlias,
+        blockScalarBodyLines: blockScalarBodyLines,
         entries: [],
         maps: []
       )
     }
     var hasUnsupported = hasNonBlockTopLevelPatch || patchHeaders.count > 1
-    if blockChildState(after: header, parentIndent: 0, in: lines) == .flowCollection {
+    if blockChildState(
+      after: header,
+      parentIndent: 0,
+      in: lines,
+      blockScalarBodyLines: blockScalarBodyLines
+    ) == .flowCollection {
       hasUnsupported = true
     }
 
@@ -731,6 +851,10 @@ private extension ParetlyThemeDocument {
     var stack: [(indent: Int, path: String)] = []
     var index = header + 1
     while index < lines.count {
+      if blockScalarBodyLines.contains(index) {
+        index += 1
+        continue
+      }
       let line = lines[index]
       if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
         index += 1
@@ -749,8 +873,20 @@ private extension ParetlyThemeDocument {
       }
       let parent = stack.last?.path ?? ""
       let path = parent.isEmpty ? split.key : parent + "/" + split.key
+      if YamlText.isBlockScalarHeader(split.rest) {
+        if path == "style" || ThemeSettingKey(rawValue: path) != nil {
+          hasUnsupported = true
+        }
+        index += 1
+        continue
+      }
       if opensMap(split.rest) {
-        switch blockChildState(after: index, parentIndent: indent, in: lines) {
+        switch blockChildState(
+          after: index,
+          parentIndent: indent,
+          in: lines,
+          blockScalarBodyLines: blockScalarBodyLines
+        ) {
         case .blockChildren:
           maps.append(PatchMap(path: path, lineIndex: index, leading: leading))
           stack.append((indent, path))
@@ -778,6 +914,8 @@ private extension ParetlyThemeDocument {
       lines: lines,
       patchHeader: header,
       hasUnsupportedPatchStructure: hasUnsupported,
+      hasAnchorOrAlias: hasAnchorOrAlias,
+      blockScalarBodyLines: blockScalarBodyLines,
       entries: entries,
       maps: maps
     )
@@ -817,6 +955,10 @@ private extension ParetlyThemeDocument {
     let mapIndent = YamlText.indentWidth(index.lines[map.lineIndex])
     var cursor = map.lineIndex + 1
     while cursor < index.lines.count {
+      if index.blockScalarBodyLines.contains(cursor) {
+        cursor += 1
+        continue
+      }
       let line = index.lines[cursor]
       if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
         cursor += 1
@@ -837,6 +979,11 @@ private extension ParetlyThemeDocument {
     var last = mapLine
     var cursor = mapLine + 1
     while cursor < index.lines.count {
+      if index.blockScalarBodyLines.contains(cursor) {
+        last = cursor
+        cursor += 1
+        continue
+      }
       let line = index.lines[cursor]
       if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
         cursor += 1
@@ -854,6 +1001,11 @@ private extension ParetlyThemeDocument {
     var last = header
     var cursor = header + 1
     while cursor < index.lines.count {
+      if index.blockScalarBodyLines.contains(cursor) {
+        last = cursor
+        cursor += 1
+        continue
+      }
       let line = index.lines[cursor]
       if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
         cursor += 1
@@ -870,6 +1022,10 @@ private extension ParetlyThemeDocument {
     guard let header = index.patchHeader else { return "  " }
     var cursor = header + 1
     while cursor < index.lines.count {
+      if index.blockScalarBodyLines.contains(cursor) {
+        cursor += 1
+        continue
+      }
       let line = index.lines[cursor]
       if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
         cursor += 1
@@ -898,6 +1054,9 @@ private extension ParetlyThemeDocument {
     var cursor = map.lineIndex + 1
     while cursor < index.lines.count {
       if insertions[cursor] != nil { return true }
+      if index.blockScalarBodyLines.contains(cursor) {
+        return true
+      }
       let line = index.lines[cursor]
       if YamlText.isBlank(line) || YamlText.isCommentLine(line) {
         cursor += 1
@@ -996,7 +1155,7 @@ private extension ParetlyThemeDocument {
 private extension ParetlyThemeDocument {
   static func parseScalar(_ raw: String) -> YamlScalar? {
     let text = raw.trimmingCharacters(in: .whitespaces)
-    if text.isEmpty { return nil }
+    if text.isEmpty || YamlText.isBlockScalarHeader(text) { return nil }
     if text.first == "\"" || text.first == "'" {
       let body: String
       if let comment = YamlText.trailingComment(in: text) {
@@ -1186,11 +1345,204 @@ private enum YamlText {
     return after.isEmpty || after.hasPrefix("#")
   }
 
+  static func isBlockScalarHeader(_ rest: String) -> Bool {
+    var slice = rest.trimmingCharacters(in: .whitespaces)[...]
+    while let first = slice.first, first == "!" || first == "&" {
+      while let ch = slice.first, ch != " " && ch != "\t" {
+        slice.removeFirst()
+      }
+      slice = slice.drop(while: { $0 == " " || $0 == "\t" })
+    }
+    guard let style = slice.first, style == "|" || style == ">" else {
+      return false
+    }
+    slice.removeFirst()
+    var sawChomp = false
+    var sawIndent = false
+    while let ch = slice.first {
+      if (ch == "-" || ch == "+") && !sawChomp {
+        sawChomp = true
+        slice.removeFirst()
+      } else if ch >= "1" && ch <= "9" && !sawIndent {
+        sawIndent = true
+        slice.removeFirst()
+      } else {
+        break
+      }
+    }
+    if slice.isEmpty {
+      return true
+    }
+    guard let next = slice.first, next == " " || next == "\t" else {
+      return false
+    }
+    let tail = slice.drop(while: { $0 == " " || $0 == "\t" })
+    return tail.isEmpty || tail.first == "#"
+  }
+
+  static func blockScalarParentIndent(for line: String) -> Int? {
+    if isBlank(line) || isCommentLine(line) { return nil }
+    let indent = indentWidth(line)
+    let leading = leadingWhitespace(line)
+    let content = String(line.dropFirst(leading.count))
+    if let split = splitKeyValue(content), isBlockScalarHeader(split.rest) {
+      return indent
+    }
+    if content.first == "-" {
+      let afterDash = content.dropFirst()
+      if afterDash.isEmpty { return nil }
+      guard let next = afterDash.first, next == " " || next == "\t" else {
+        return nil
+      }
+      var dashWidth = 1
+      var cursor = afterDash[...]
+      while let ch = cursor.first, ch == " " || ch == "\t" {
+        dashWidth += (ch == "\t" ? 2 : 1)
+        cursor.removeFirst()
+      }
+      let itemText = String(cursor)
+      if isBlockScalarHeader(itemText) {
+        return indent
+      }
+      if let split = splitKeyValue(itemText), isBlockScalarHeader(split.rest) {
+        return indent + dashWidth
+      }
+    }
+    return nil
+  }
+
+  static func blockScalarBodyLineIndices(in lines: [String]) -> Set<Int> {
+    var skipped = Set<Int>()
+    var index = 0
+    while index < lines.count {
+      let line = lines[index]
+      if let parentIndent = blockScalarParentIndent(for: line) {
+        var cursor = index + 1
+        var lastContent = index
+        while cursor < lines.count {
+          let bodyLine = lines[cursor]
+          if isBlank(bodyLine) {
+            cursor += 1
+            continue
+          }
+          if indentWidth(bodyLine) <= parentIndent {
+            break
+          }
+          lastContent = cursor
+          cursor += 1
+        }
+        if lastContent > index {
+          for bodyIndex in (index + 1)...lastContent {
+            skipped.insert(bodyIndex)
+          }
+        }
+        index = lastContent + 1
+        continue
+      }
+      index += 1
+    }
+    return skipped
+  }
+
+  static func containsAnchorOrAlias(in lines: [String], skipping blockBodyLines: Set<Int>) -> Bool {
+    for (idx, line) in lines.enumerated() {
+      if blockBodyLines.contains(idx) { continue }
+      if isBlank(line) || isCommentLine(line) { continue }
+      if lineContainsAnchorOrAlias(line) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private static func lineContainsAnchorOrAlias(_ line: String) -> Bool {
+    var inSingleQuote = false
+    var inDoubleQuote = false
+    var escaped = false
+    var prevChar: Character?
+    var index = line.startIndex
+
+    func isTokenStart(_ prev: Character?) -> Bool {
+      guard let prev else { return true }
+      return prev == " " || prev == "\t" || prev == "[" || prev == "{" || prev == "," || prev == ":"
+    }
+
+    func isAnchorNodeBoundary(_ prev: Character?) -> Bool {
+      guard let prev else { return true }
+      return prev == " " || prev == "\t" || prev == "[" || prev == "{" || prev == ","
+    }
+
+    while index < line.endIndex {
+      let ch = line[index]
+      if inDoubleQuote {
+        if escaped {
+          escaped = false
+        } else if ch == "\\" {
+          escaped = true
+        } else if ch == "\"" {
+          inDoubleQuote = false
+        }
+        prevChar = ch
+        index = line.index(after: index)
+        continue
+      }
+      if inSingleQuote {
+        if ch == "'" {
+          let next = line.index(after: index)
+          if next < line.endIndex, line[next] == "'" {
+            prevChar = "'"
+            index = line.index(after: next)
+            continue
+          }
+          inSingleQuote = false
+        }
+        prevChar = ch
+        index = line.index(after: index)
+        continue
+      }
+      if ch == "#", prevChar == nil || prevChar == " " || prevChar == "\t" {
+        break
+      }
+      if ch == "\"", isTokenStart(prevChar) || prevChar == "-" {
+        inDoubleQuote = true
+        prevChar = ch
+        index = line.index(after: index)
+        continue
+      }
+      if ch == "'", isTokenStart(prevChar) || prevChar == "-" {
+        inSingleQuote = true
+        prevChar = ch
+        index = line.index(after: index)
+        continue
+      }
+      if (ch == "&" || ch == "*"), isAnchorNodeBoundary(prevChar) {
+        let nextIndex = line.index(after: index)
+        if nextIndex < line.endIndex {
+          let next = line[nextIndex]
+          let forbidden: Set<Character> = [" ", "\t", "[", "]", "{", "}", ","]
+          if !forbidden.contains(next) {
+            return true
+          }
+        }
+      }
+      prevChar = ch
+      index = line.index(after: index)
+    }
+    return false
+  }
+
   static func contentLines(afterHeader name: String, in lines: [String]) -> [IndexedLine] {
-    guard let start = lines.firstIndex(where: { isSectionHeader($0, name: name) }) else { return [] }
+    let blockBodyLines = blockScalarBodyLineIndices(in: lines)
+    guard let start = lines.indices.first(where: { !blockBodyLines.contains($0) && isSectionHeader(lines[$0], name: name) }) else {
+      return []
+    }
     var result: [IndexedLine] = []
     var index = start + 1
     while index < lines.count {
+      if blockBodyLines.contains(index) {
+        index += 1
+        continue
+      }
       let line = lines[index]
       if isBlank(line) || isCommentLine(line) {
         index += 1
@@ -1198,6 +1550,10 @@ private enum YamlText {
       }
       let indent = indentWidth(line)
       if indent == 0 { break }
+      if blockScalarParentIndent(for: line) != nil {
+        index += 1
+        continue
+      }
       let leading = leadingWhitespace(line)
       result.append(IndexedLine(indent: indent, content: String(line.dropFirst(leading.count))))
       index += 1

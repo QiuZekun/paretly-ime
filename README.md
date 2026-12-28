@@ -16,7 +16,7 @@ Paretly 是 macOS 上的开源输入法，基于 [Rime / 中州韵](https://rime
 
 1. 下载 `Paretly-unsigned.pkg`。第一个版本的标签是 `v0.1.0`。
 2. 双击这个安装包。
-3. 安装位置是 `/Library/Input Methods/Paretly.app`。再装一次会原地替换输入法和 `/Applications` 里的 Paretly。安装脚本会先让正在运行的 Paretly 退出，再在当前登录用户的图形会话里注册并启用简体和繁体两种输入模式，然后重新打开，不用注销。如果菜单栏里还是不能切换，按下面的「菜单栏里无法切换到 Paretly」处理，不必重装。
+3. 安装位置是 `/Library/Input Methods/Paretly.app`。再装一次会原地替换输入法和 `/Applications` 里的 Paretly。安装脚本会先让正在运行的 Paretly 退出，再在当前登录用户的图形会话里更新输入源：首次安装会注册并启用简体和繁体两种输入模式；原地升级不重复注册，保留你已有的简繁模式开关状态（不会强行重新启用已关闭的模式），按需修复失效输入源后重新打开 Paretly，不用注销。如果菜单栏里还是不能切换，按下面的「菜单栏里无法切换到 Paretly」处理，不必重装。
 4. 安装程序同时在 `/Applications/Paretly.app` 部署启动器，可从访达「应用程序」文件夹或聚焦搜索（Spotlight）打开设置窗口，也可直接从菜单栏输入法菜单进入 **设置…**。输入法本体仍在 `/Library/Input Methods/Paretly.app`；为保持单一 Dock 图标，启动器同样设为 `LSUIElement` 代理应用（macOS 13–15 的启动台默认隐藏代理应用）。
 
 也可以把 `Paretly.app` 放到 `~/Library/Input Methods/`，然后执行：
@@ -236,7 +236,7 @@ Download the installer from the GitHub Releases page: <https://github.com/QiuZek
 
 1. Download `Paretly-unsigned.pkg`. The first release tag is `v0.1.0`.
 2. Double-click the package.
-3. The package installs to `/Library/Input Methods/Paretly.app`. Installing it again replaces that bundle and the Paretly app in `/Applications`. The scripts quit the running input method, then register and enable both the Simplified and Traditional modes in the logged-in user's GUI session, and open Paretly again. A logout is not required. If the input menu still cannot switch to it, use [The input menu cannot switch to Paretly](#the-input-menu-cannot-switch-to-paretly) below instead of reinstalling.
+3. The package installs to `/Library/Input Methods/Paretly.app`. Installing it again replaces that bundle and the Paretly app in `/Applications`. The scripts quit the running input method and update Text Input Sources in the logged-in user's GUI session: a first install registers and enables both the Simplified and Traditional modes, while an in-place upgrade skips duplicate registration, preserves your existing mode toggles without re-enabling a mode you turned off, repairs stale sources if needed, and opens Paretly again. A logout is not required. If the input menu still cannot switch to it, use [The input menu cannot switch to Paretly](#the-input-menu-cannot-switch-to-paretly) below instead of reinstalling.
 4. The installer also places a **Paretly** launcher at `/Applications/Paretly.app`. Open it from the Applications folder or Spotlight (or choose **Settings…** from the menu-bar input menu) to show the settings window. The input method itself stays in `/Library/Input Methods/Paretly.app`; because the launcher sets `LSUIElement` to avoid a duplicate Dock icon, Launchpad on macOS 13–15 hides agent apps.
 
 A copy in `~/Library/Input Methods/` also works. Run `Paretly --register-input-source` and `--enable-input-source` from that bundle.

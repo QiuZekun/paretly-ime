@@ -12,6 +12,22 @@ final class SquirrelTheme {
   static let defaultFontSize: CGFloat = NSFont.systemFontSize
   static let showStatusDuration: Double = 1.2
   static let defaultFont = NSFont.userFont(ofSize: defaultFontSize)!
+  static let validFontSizeRange: ClosedRange<CGFloat> = 1...200
+  static let validCornerRadiusRange: ClosedRange<CGFloat> = 0...100
+
+  static func validFontSize(_ value: CGFloat?) -> CGFloat? {
+    guard let value, value.isFinite, validFontSizeRange.contains(value) else {
+      return nil
+    }
+    return value
+  }
+
+  static func validCornerRadius(_ value: CGFloat?) -> CGFloat? {
+    guard let value, value.isFinite, validCornerRadiusRange.contains(value) else {
+      return nil
+    }
+    return value
+  }
 
   enum StatusMessageType: String {
     case long, short, mix
@@ -209,7 +225,7 @@ final class SquirrelTheme {
     candidateFormat ?= config.getString("style/candidate_format")
 
     alpha ?= config.getDouble("style/alpha").map { min(1, max(0, $0)) }
-    cornerRadius ?= config.getDouble("style/corner_radius")
+    cornerRadius ?= Self.validCornerRadius(config.getDouble("style/corner_radius"))
     hilitedCornerRadius ?= config.getDouble("style/hilited_corner_radius")
     surroundingExtraExpansion ?= config.getDouble("style/surrounding_extra_expansion")
     borderHeight ?= config.getDouble("style/border_height")
@@ -220,11 +236,11 @@ final class SquirrelTheme {
     shadowSize ?= config.getDouble("style/shadow_size").map { max(0, $0) }
 
     var fontName = config.getString("style/font_face")
-    var fontSize = config.getDouble("style/font_point")
+    var fontSize = Self.validFontSize(config.getDouble("style/font_point"))
     var labelFontName = config.getString("style/label_font_face")
-    var labelFontSize = config.getDouble("style/label_font_point")
+    var labelFontSize = Self.validFontSize(config.getDouble("style/label_font_point"))
     var commentFontName = config.getString("style/comment_font_face")
-    var commentFontSize = config.getDouble("style/comment_font_point")
+    var commentFontSize = Self.validFontSize(config.getDouble("style/comment_font_point"))
 
     let colorSchemeOption = dark ? "style/color_scheme_dark" : "style/color_scheme"
     if let colorScheme = config.getString(colorSchemeOption) {
@@ -264,18 +280,18 @@ final class SquirrelTheme {
         candidateFormat ?= config.getString("\(prefix)/candidate_format")
         fontName ?= config.getString("\(prefix)/font_face")
         if !userStyleOverrides.contains(.fontPoint) {
-          fontSize ?= config.getDouble("\(prefix)/font_point")
+          fontSize ?= Self.validFontSize(config.getDouble("\(prefix)/font_point"))
         }
         labelFontName ?= config.getString("\(prefix)/label_font_face")
         if !userStyleOverrides.contains(.labelFontPoint) {
-          labelFontSize ?= config.getDouble("\(prefix)/label_font_point")
+          labelFontSize ?= Self.validFontSize(config.getDouble("\(prefix)/label_font_point"))
         }
         commentFontName ?= config.getString("\(prefix)/comment_font_face")
-        commentFontSize ?= config.getDouble("\(prefix)/comment_font_point")
+        commentFontSize ?= Self.validFontSize(config.getDouble("\(prefix)/comment_font_point"))
 
         alpha ?= config.getDouble("\(prefix)/alpha").map { max(0, min(1, $0)) }
         if !userStyleOverrides.contains(.cornerRadius) {
-          cornerRadius ?= config.getDouble("\(prefix)/corner_radius")
+          cornerRadius ?= Self.validCornerRadius(config.getDouble("\(prefix)/corner_radius"))
         }
         hilitedCornerRadius ?= config.getDouble("\(prefix)/hilited_corner_radius")
         surroundingExtraExpansion ?= config.getDouble("\(prefix)/surrounding_extra_expansion")

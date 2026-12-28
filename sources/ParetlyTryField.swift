@@ -215,6 +215,84 @@ final class ParetlyTryFocusRing: NSView {
   }
 }
 
+enum ParetlyCommittedTextEdit: Equatable {
+  struct Result: Equatable {
+    var text: String
+    var caretUTF16: Int
+  }
+
+  static func sanitizeSingleLine(_ text: String) -> String {
+    text
+      .replacingOccurrences(of: "\r\n", with: "")
+      .replacingOccurrences(of: "\n", with: "")
+      .replacingOccurrences(of: "\r", with: "")
+  }
+
+  static func replace(in text: String, selectedRange: NSRange, with replacement: String) -> Result {
+    let clean = sanitizeSingleLine(replacement)
+    let clamped = clampedSelection(selectedRange, in: text)
+    guard let swiftRange = Range(clamped, in: text) else {
+      let updated = text + clean
+      return Result(text: updated, caretUTF16: (updated as NSString).length)
+    }
+    let prefix = String(text[..<swiftRange.lowerBound])
+    let suffix = String(text[swiftRange.upperBound...])
+    let updated = prefix + clean + suffix
+    let caret = (prefix as NSString).length + (clean as NSString).length
+    return Result(text: updated, caretUTF16: caret)
+  }
+
+  static func deleteBackward(in text: String, selectedRange: NSRange) -> Result {
+    guard !text.isEmpty else { return Result(text: "", caretUTF16: 0) }
+    let clamped = clampedSelection(selectedRange, in: text)
+    if clamped.length > 0 {
+      return replace(in: text, selectedRange: clamped, with: "")
+    }
+    guard clamped.location > 0 else {
+      return Result(text: text, caretUTF16: 0)
+    }
+    let nsText = text as NSString
+    let charRange = nsText.rangeOfComposedCharacterSequence(at: clamped.location - 1)
+    return replace(in: text, selectedRange: charRange, with: "")
+  }
+
+  static func deleteForward(in text: String, selectedRange: NSRange) -> Result {
+    guard !text.isEmpty else { return Result(text: "", caretUTF16: 0) }
+    let nsText = text as NSString
+    let clamped = clampedSelection(selectedRange, in: text)
+    if clamped.length > 0 {
+      return replace(in: text, selectedRange: clamped, with: "")
+    }
+    guard clamped.location < nsText.length else {
+      return Result(text: text, caretUTF16: nsText.length)
+    }
+    let charRange = nsText.rangeOfComposedCharacterSequence(at: clamped.location)
+    return replace(in: text, selectedRange: charRange, with: "")
+  }
+
+  static func clampedSelection(_ nsRange: NSRange, in text: String) -> NSRange {
+    let nsText = text as NSString
+    let total = nsText.length
+    guard nsRange.location != NSNotFound else {
+      return NSRange(location: total, length: 0)
+    }
+    let rawStart = min(max(0, nsRange.location), total)
+    let rawLength = min(max(0, nsRange.length), total - rawStart)
+    if rawLength == 0 {
+      if rawStart > 0 && rawStart < total {
+        let seq = nsText.rangeOfComposedCharacterSequence(at: rawStart)
+        if seq.location < rawStart {
+          return NSRange(location: seq.location, length: 0)
+        }
+      }
+      return NSRange(location: rawStart, length: 0)
+    }
+    return nsText.rangeOfComposedCharacterSequences(
+      for: NSRange(location: rawStart, length: rawLength)
+    )
+  }
+}
+
 final class ParetlyTryTextView: NSTextView {
   var placeholderText = "" {
     didSet { needsDisplay = true }
@@ -256,12 +334,13 @@ final class ParetlyTryTextView: NSTextView {
 
   override func paste(_ sender: Any?) {
     let text = NSPasteboard.general.string(forType: .string) ?? ""
-    ParetlyTryTyping.shared.insertRaw(text)
+    ParetlyTryTyping.shared.paste(text, in: self)
   }
 
   override func cut(_ sender: Any?) {
+    guard selectedRange().length > 0 else { return }
     copy(sender)
-    ParetlyTryTyping.shared.replaceAll("")
+    ParetlyTryTyping.shared.cutSelection(in: self)
   }
 
   override func draw(_ dirtyRect: NSRect) {

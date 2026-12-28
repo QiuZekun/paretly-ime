@@ -660,6 +660,117 @@ final class ParetlyTryFieldLayoutTests: XCTestCase {
     }
     return nil
   }
+
+  func testTryFieldSelectionCutPasteBackspaceAndLunarBootstrap() throws {
+    let box = ParetlyTryFieldBox(frame: NSRect(x: 0, y: 0, width: ParetlyTryField.preferredWidth, height: ParetlyTryField.preferredHeight))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 220, height: 60),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
+    defer { window.orderOut(nil) }
+    window.contentView?.addSubview(box)
+    _ = window.makeFirstResponder(box.textView)
+
+    let editor = box.textView
+    editor.string = "你好世界"
+    editor.setSelectedRange(NSRange(location: 1, length: 2))
+
+    // Cut with selection (1, 2) removes only "好世" (does not wipe whole field).
+    editor.cut(nil)
+    XCTAssertEqual(editor.string, "你界")
+    XCTAssertEqual(editor.selectedRange(), NSRange(location: 1, length: 0))
+    XCTAssertEqual(NSPasteboard.general.string(forType: .string), "好世")
+
+    // Cut with empty selection is a no-op (must not wipe whole field).
+    editor.cut(nil)
+    XCTAssertEqual(editor.string, "你界")
+    XCTAssertEqual(editor.selectedRange(), NSRange(location: 1, length: 0))
+
+    // Paste inserts at the current caret/selection rather than appending to the end.
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString("好世\n", forType: .string)
+    editor.paste(nil)
+    XCTAssertEqual(editor.string, "你好世界")
+    XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
+
+    // Selection backspace deletes the selected range; mid-string backspace deletes before caret (including surrogate emoji).
+    editor.string = "你😀好世界"
+    editor.setSelectedRange(NSRange(location: 3, length: 2)) // "好世"
+    if let backspace = NSEvent.keyEvent(
+      with: .keyDown,
+      location: .zero,
+      modifierFlags: [],
+      timestamp: 0,
+      windowNumber: window.windowNumber,
+      context: nil,
+      characters: "\u{7f}",
+      charactersIgnoringModifiers: "\u{7f}",
+      isARepeat: false,
+      keyCode: 51
+    ) {
+      editor.keyDown(with: backspace)
+    }
+    XCTAssertEqual(editor.string, "你😀界")
+    XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
+
+    // Backspace right after 2-UTF16-unit emoji deletes the whole emoji cleanly without corrupting "界".
+    if let backspace = NSEvent.keyEvent(
+      with: .keyDown,
+      location: .zero,
+      modifierFlags: [],
+      timestamp: 0.01,
+      windowNumber: window.windowNumber,
+      context: nil,
+      characters: "\u{7f}",
+      charactersIgnoringModifiers: "\u{7f}",
+      isARepeat: false,
+      keyCode: 51
+    ) {
+      editor.keyDown(with: backspace)
+    }
+    XCTAssertEqual(editor.string, "你界")
+    XCTAssertEqual(editor.selectedRange(), NSRange(location: 1, length: 0))
+
+    // Lunar DB bootstrap copies SharedSupport/lua/lunar.db once and never overwrites an existing user file.
+    let fm = FileManager.default
+    let tempRoot = fm.temporaryDirectory.appendingPathComponent("paretly-lunar-\(UUID().uuidString)", isDirectory: true)
+    let sharedSupport = tempRoot.appendingPathComponent("SharedSupport", isDirectory: true)
+    let userDir = tempRoot.appendingPathComponent("UserRime", isDirectory: true)
+    defer { try? fm.removeItem(at: tempRoot) }
+
+    // Missing bundled lunar.db -> returns false cleanly.
+    XCTAssertFalse(
+      ParetlyRimePaths.installBundledLunarDatabaseIfNeeded(
+        sharedSupportDirectory: sharedSupport,
+        userDirectory: userDir
+      )
+    )
+
+    try fm.createDirectory(at: sharedSupport.appendingPathComponent("lua", isDirectory: true), withIntermediateDirectories: true)
+    let bundledLunar = sharedSupport.appendingPathComponent("lua/lunar.db")
+    try Data("bundled-lunar-v1".utf8).write(to: bundledLunar, options: .atomic)
+
+    XCTAssertTrue(
+      ParetlyRimePaths.installBundledLunarDatabaseIfNeeded(
+        sharedSupportDirectory: sharedSupport,
+        userDirectory: userDir
+      )
+    )
+    let userLunar = userDir.appendingPathComponent("lua/lunar.db")
+    XCTAssertEqual(try String(contentsOf: userLunar, encoding: .utf8), "bundled-lunar-v1")
+
+    // User customized lunar.db -> never overwritten.
+    try Data("user-custom-lunar".utf8).write(to: userLunar, options: .atomic)
+    XCTAssertFalse(
+      ParetlyRimePaths.installBundledLunarDatabaseIfNeeded(
+        sharedSupportDirectory: sharedSupport,
+        userDirectory: userDir
+      )
+    )
+    XCTAssertEqual(try String(contentsOf: userLunar, encoding: .utf8), "user-custom-lunar")
+  }
 }
 
 final class ParetlyMenuBarTests: XCTestCase {
@@ -1055,6 +1166,51 @@ final class ParetlyCaretRectTests: XCTestCase {
     )
     XCTAssertEqual(sameAppSecondWindow.rect.origin.x, 1750, accuracy: 0.1)
     XCTAssertNil(sameAppSecondWindow.lastValid)
+
+    // Same process keyboard window switch (e.g. Cmd-`): rightWindow is now frontmost
+    // (`clientWindows.first`), while the mouse pointer is STILL hovering inside the
+    // unfocused background `leftWindow`. Neither `leftWindow`'s lastValid caret nor
+    // `leftWindow`'s mouse position may be reused!
+    let sameProcessKeyboardSwitch = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: first.lastValid,
+      mouse: NSPoint(x: 960, y: 420),
+      clientWindows: [rightWindow, leftWindow]
+    )
+    XCTAssertTrue(rightWindow.contains(sameProcessKeyboardSwitch.rect.origin), "\(sameProcessKeyboardSwitch.rect)")
+    XCTAssertFalse(leftWindow.contains(sameProcessKeyboardSwitch.rect.origin), "\(sameProcessKeyboardSwitch.rect)")
+    XCTAssertNotEqual(sameProcessKeyboardSwitch.rect.origin.x, 960, accuracy: 0.1)
+    XCTAssertNil(sameProcessKeyboardSwitch.lastValid)
+  }
+
+  func testWindowPoking10PointsIntoPrimaryBelongsToSecondaryByMaxOverlapArea() {
+    let screens = [primary, secondary]
+    // 1090x720 sits on secondary (x: 800..1890), while only 10x720 pokes into primary (x: 790..800).
+    let mostlySecondaryWindow = NSRect(x: 790, y: 80, width: 1100, height: 720)
+
+    XCTAssertEqual(
+      ParetlyCaretRect.bestScreen(for: mostlySecondaryWindow, in: screens),
+      secondary
+    )
+    XCTAssertEqual(
+      ParetlyCaretRect.typingScreen(
+        screens: screens,
+        mouse: NSPoint(x: 100, y: 100),
+        clientWindows: [mostlySecondaryWindow]
+      ),
+      secondary
+    )
+
+    let resolved = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: nil,
+      mouse: NSPoint(x: 100, y: 100),
+      clientWindows: [mostlySecondaryWindow]
+    )
+    XCTAssertTrue(secondary.contains(resolved.rect.origin), "Expected secondary screen, got \(resolved.rect)")
+    XCTAssertFalse(primary.contains(resolved.rect.origin), "Must not jump back to primary screen: \(resolved.rect)")
   }
 
   func testZeroCaretStillShowsThePanelOnAScreen() {
@@ -1269,4 +1425,122 @@ private final class InputMenuProbe: NSObject {
   }
 
   @objc func unused(_ sender: Any?) {}
+}
+
+final class ParetlyUpdateProgressActivationTests: XCTestCase {
+  override func tearDown() {
+    StalledDownloadURLProtocol.setStall(false)
+    super.tearDown()
+  }
+
+  func testClosingProgressPanelInvalidatesDelayedActivationAndDisarmsCancelButton() throws {
+    StalledDownloadURLProtocol.setStall(true)
+
+    let presenter = ParetlyUpdatePresenter()
+    presenter.urlSessionConfigurationProvider = {
+      let config = URLSessionConfiguration.ephemeral
+      config.protocolClasses = [StalledDownloadURLProtocol.self]
+      return config
+    }
+
+    let release1 = ParetlyRelease(
+      tag: "v0.1.0",
+      version: ParetlyVersion.parse("0.1.0")!,
+      notes: "",
+      installer: ParetlyReleaseAsset(
+        name: ParetlyRelease.packageName,
+        byteCount: 128,
+        downloadURL: URL(string: "https://paretly-stall.invalid/1.pkg")!
+      ),
+      checksum: ParetlyReleaseAsset(
+        name: ParetlyRelease.checksumName,
+        byteCount: 84,
+        downloadURL: URL(string: "https://paretly-stall.invalid/1.pkg.sha256")!
+      )
+    )
+
+    presenter.startDownloadForTesting(release1)
+    let oldPanel = try XCTUnwrap(presenter.activeProgressPanel)
+    let oldCancelButton = try XCTUnwrap(presenter.activeProgressCancelButton)
+    XCTAssertTrue(oldPanel.isVisible)
+    XCTAssertNotNil(oldCancelButton.target)
+    XCTAssertNotNil(oldCancelButton.action)
+
+    // Schedule delayed 0.2s bring-to-front activation (as checkManually() does),
+    // then immediately cancel/close the progress panel before 0.2s elapses.
+    ParetlyWindowActivation.show(oldPanel)
+    presenter.cancelDownload()
+
+    XCTAssertFalse(oldPanel.isVisible)
+    XCTAssertNil(presenter.activeProgressPanel)
+    XCTAssertNil(oldCancelButton.target, "Old Cancel button target must be cleared on closeProgress()")
+    XCTAssertNil(oldCancelButton.action, "Old Cancel button action must be cleared on closeProgress()")
+
+    // Wait past ParetlyWindowActivation.show's 0.2s asyncAfter callback: oldPanel must stay closed!
+    RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+    XCTAssertFalse(oldPanel.isVisible, "Closed progress panel must never be brought back to front by delayed activation")
+
+    // Start a second download and ensure the closed panel / button can never cancel the new download.
+    let release2 = ParetlyRelease(
+      tag: "v0.2.0",
+      version: ParetlyVersion.parse("0.2.0")!,
+      notes: "",
+      installer: ParetlyReleaseAsset(
+        name: ParetlyRelease.packageName,
+        byteCount: 256,
+        downloadURL: URL(string: "https://paretly-stall.invalid/2.pkg")!
+      ),
+      checksum: ParetlyReleaseAsset(
+        name: ParetlyRelease.checksumName,
+        byteCount: 84,
+        downloadURL: URL(string: "https://paretly-stall.invalid/2.pkg.sha256")!
+      )
+    )
+    presenter.startDownloadForTesting(release2)
+    let newPanel = try XCTUnwrap(presenter.activeProgressPanel)
+    XCTAssertFalse(newPanel === oldPanel)
+    XCTAssertTrue(newPanel.isVisible)
+
+    oldPanel.cancelOperation(nil)
+    oldCancelButton.performClick(nil)
+    XCTAssertIdentical(presenter.activeProgressPanel, newPanel, "Stale progress panel must never cancel a new download")
+    XCTAssertTrue(newPanel.isVisible)
+
+    presenter.cancelDownload()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+    XCTAssertFalse(newPanel.isVisible)
+  }
+}
+
+private final class StalledDownloadURLProtocol: URLProtocol {
+  private static let lock = NSLock()
+  private static var stall = false
+
+  static func setStall(_ value: Bool) {
+    lock.lock()
+    stall = value
+    lock.unlock()
+  }
+
+  private static func shouldStall() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return stall
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool {
+    true
+  }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+    request
+  }
+
+  override func startLoading() {
+    if !Self.shouldStall() {
+      client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+    }
+  }
+
+  override func stopLoading() {}
 }

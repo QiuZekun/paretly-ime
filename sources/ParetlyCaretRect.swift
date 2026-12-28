@@ -65,17 +65,18 @@ enum ParetlyCaretRect {
     mouse: NSPoint,
     clientWindows: [NSRect]
   ) -> ParetlyCaretResolution {
-    if isUsable(client, screens: screens, clientWindows: clientWindows) {
+    let activeWindows = frontClientWindow(in: clientWindows).map { [$0] } ?? []
+    if isUsable(client, screens: screens, clientWindows: activeWindows) {
       let caret = normalized(client)
       return ParetlyCaretResolution(rect: caret, lastValid: caret)
     }
-    if let lastValid, canReuseLastValid(lastValid, screens: screens, mouse: mouse, clientWindows: clientWindows) {
+    if let lastValid, canReuseLastValid(lastValid, screens: screens, mouse: mouse, clientWindows: activeWindows) {
       let reused = normalized(lastValid)
       return ParetlyCaretResolution(rect: reused, lastValid: reused)
     }
-    let anchor = fallback(screens: screens, mouse: mouse, clientWindows: clientWindows)
+    let anchor = fallback(screens: screens, mouse: mouse, clientWindows: activeWindows)
     let retained = lastValid.flatMap { previous in
-      canReuseLastValid(previous, screens: screens, mouse: mouse, clientWindows: clientWindows) ? normalized(previous) : nil
+      canReuseLastValid(previous, screens: screens, mouse: mouse, clientWindows: activeWindows) ? normalized(previous) : nil
     }
     return ParetlyCaretResolution(rect: anchor, lastValid: retained)
   }
@@ -163,10 +164,24 @@ enum ParetlyCaretRect {
     frontmostForeignWindowFrames(excludingPID: pid).first
   }
 
+  static func bestScreen(for window: NSRect, in screens: [NSRect]) -> NSRect? {
+    var best: NSRect?
+    var bestArea: CGFloat = 0
+    for screen in screens {
+      let piece = screen.intersection(window)
+      guard !piece.isNull else { continue }
+      let area = piece.width * piece.height
+      if area > bestArea {
+        bestArea = area
+        best = screen
+      }
+    }
+    return best
+  }
+
   static func typingScreen(screens: [NSRect], mouse: NSPoint, clientWindows: [NSRect]) -> NSRect? {
-    let windows = clientWindows.filter { $0.width > 40 && $0.height > 40 }
-    if let window = windows.first(where: { candidate in screens.contains { $0.intersects(candidate) } }),
-       let screen = screens.first(where: { $0.intersects(window) }) {
+    if let frontWindow = frontClientWindow(in: clientWindows),
+       let screen = bestScreen(for: frontWindow, in: screens) {
       return screen
     }
     if let screen = screens.first(where: { $0.contains(mouse) }) {
@@ -175,39 +190,38 @@ enum ParetlyCaretRect {
     return nil
   }
 
+  private static func frontClientWindow(in clientWindows: [NSRect]) -> NSRect? {
+    clientWindows.first { $0.width > 40 && $0.height > 40 }
+  }
+
   private static func canReuseLastValid(
     _ lastValid: NSRect,
     screens: [NSRect],
     mouse: NSPoint,
     clientWindows: [NSRect]
   ) -> Bool {
-    guard isUsable(lastValid, screens: screens, clientWindows: clientWindows) else {
+    let activeWindows = frontClientWindow(in: clientWindows).map { [$0] } ?? []
+    guard isUsable(lastValid, screens: screens, clientWindows: activeWindows) else {
       return false
     }
-    let typing = typingScreen(screens: screens, mouse: mouse, clientWindows: clientWindows)
+    let typing = typingScreen(screens: screens, mouse: mouse, clientWindows: activeWindows)
     if let typing, !typing.intersects(lastValid) {
-      return false
-    }
-    let windows = clientWindows.filter { $0.width > 40 && $0.height > 40 }
-    if windows.count > 1, let front = windows.first,
-       front.insetBy(dx: -30, dy: -30).contains(mouse),
-       !front.insetBy(dx: -64, dy: -80).intersects(lastValid) {
       return false
     }
     return true
   }
 
   private static func fallback(screens: [NSRect], mouse: NSPoint, clientWindows: [NSRect]) -> NSRect {
-    guard let screen = typingScreen(screens: screens, mouse: mouse, clientWindows: clientWindows) ?? screens.first else {
+    let frontWindow = frontClientWindow(in: clientWindows)
+    let activeWindows = frontWindow.map { [$0] } ?? []
+    guard let screen = typingScreen(screens: screens, mouse: mouse, clientWindows: activeWindows) ?? screens.first else {
       return NSRect(x: 200, y: 200, width: 1, height: 18)
     }
-    let windows = clientWindows.filter { screen.intersects($0) && $0.width > 40 && $0.height > 40 }
-    if screen.contains(mouse),
-       windows.contains(where: { screen.intersection($0).insetBy(dx: -30, dy: -30).contains(mouse) }) {
-      return NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
-    }
-    if let window = windows.first {
+    if let window = frontWindow, screen.intersects(window) {
       let visible = screen.intersection(window)
+      if screen.contains(mouse), visible.insetBy(dx: -30, dy: -30).contains(mouse) {
+        return NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
+      }
       let x = min(max(visible.midX, screen.minX + 8), max(screen.minX + 8, screen.maxX - 8))
       let y = min(max(visible.maxY - 48, screen.minY + 48), max(screen.minY + 48, screen.maxY - 24))
       return NSRect(x: x, y: y, width: 1, height: 18)

@@ -55,10 +55,30 @@ enum ParetlyInputInstallAction: Equatable {
 }
 
 enum ParetlyInputInstall {
-  static func action(modes: [ParetlyInputModeState]) -> ParetlyInputInstallAction {
+  static func action(
+    modes: [ParetlyInputModeState],
+    parentEnabled: Bool = true,
+    requestedModes: [String] = []
+  ) -> ParetlyInputInstallAction {
     let present = modes.filter(\.registered)
     if present.isEmpty {
       return .registerAndEnable
+    }
+    if !parentEnabled {
+      return .enableWithoutRegister
+    }
+    let knownIDs = Set(modes.map(\.id)).union(ParetlyInputSource.modes)
+    let requestedSet = Set(requestedModes)
+    if !requestedSet.isEmpty && requestedSet.isStrictSubset(of: knownIDs) {
+      let needsRequestedEnable = requestedSet.contains { requestedID in
+        guard let state = present.first(where: { $0.id == requestedID }) else {
+          return true
+        }
+        return !(state.enabled && state.selectable)
+      }
+      if needsRequestedEnable {
+        return .enableWithoutRegister
+      }
     }
     let hasBrokenEnabled = present.contains { $0.enabled && !$0.selectable }
     let hasSelectableEnabled = present.contains { $0.enabled && $0.selectable }
@@ -70,12 +90,18 @@ enum ParetlyInputInstall {
 
   /// Modes to enable during installation or repair. If the user already has a
   /// subset of modes enabled (for example Hans only, with Hant turned off),
-  /// only `alreadyEnabled` is re-enabled so an upgrade preserves disabled modes.
+  /// only `alreadyEnabled` is re-enabled during an all-modes upgrade so
+  /// disabled modes stay off, unless the caller explicitly requested a specific
+  /// subset of modes (such as `--enable-input-source ...Hant` or `select(.hant)`).
   static func modesToEnable(
     requested: [String],
     alreadyEnabled: [String],
     allModes: [String] = ParetlyInputSource.modes
   ) -> [String] {
+    let requestedSet = Set(requested)
+    if !requestedSet.isEmpty && requestedSet.isStrictSubset(of: Set(allModes)) {
+      return requested
+    }
     if !alreadyEnabled.isEmpty {
       return alreadyEnabled
     }
