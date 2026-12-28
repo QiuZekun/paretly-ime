@@ -35,7 +35,7 @@ final class SquirrelInstaller {
   @discardableResult
   func register() -> Bool {
     guard assertConsoleUser(action: "register") else { return false }
-    switch ParetlyInputInstall.action(modes: modeStates()) {
+    switch ParetlyInputInstall.action(modes: modeStates(), parentEnabled: isParentEnabled()) {
     case .enableWithoutRegister, .leaveAlone:
       print("Input source already registered; not registering again.")
       return true
@@ -49,25 +49,33 @@ final class SquirrelInstaller {
     }
     let status = TISRegisterInputSource(url as CFURL)
     print("Register \(status == noErr ? "succeeds" : "fails (\(status))") for \(url.path)")
+    if status == noErr {
+      inputSources = Self.loadInputSources()
+    }
     return status == noErr
   }
 
   /// Enables requested modes, or repairs already-enabled modes when a bundle
   /// replacement leaves them enabled in TIS but missing from the input menu.
   /// When the user already enabled a subset (for example Hans only, with Hant
-  /// turned off), only `already` is re-enabled so an upgrade does not turn a
-  /// disabled mode back on. When nothing is enabled, requested modes (or all
-  /// modes when `modes` is empty) are enabled.
+  /// turned off), only `already` is re-enabled during an all-modes upgrade so
+  /// a disabled mode is not turned back on, while an explicit single-mode
+  /// request still enables that requested mode.
   @discardableResult
   func enable(modes: [InputMode] = []) -> Bool {
     guard assertConsoleUser(action: "enable") else { return false }
-    if ParetlyInputInstall.action(modes: modeStates()) == .leaveAlone {
+    let requestedIDs = modes.map(\.rawValue)
+    if ParetlyInputInstall.action(
+      modes: modeStates(),
+      parentEnabled: isParentEnabled(),
+      requestedModes: requestedIDs
+    ) == .leaveAlone {
       print("Input source already selectable; not enabling again.")
       return true
     }
     let already = enabledModes()
     let chosenIDs = ParetlyInputInstall.modesToEnable(
-      requested: modes.map(\.rawValue),
+      requested: requestedIDs,
       alreadyEnabled: already.map(\.rawValue)
     )
     let modesToEnable = chosenIDs.compactMap(InputMode.init(rawValue:))
@@ -78,6 +86,7 @@ final class SquirrelInstaller {
         enabledAll = false
       }
     }
+    inputSources = Self.loadInputSources()
     return enabledAll && !modesToEnable.isEmpty
   }
 
@@ -150,6 +159,13 @@ final class SquirrelInstaller {
         selectable: getBool(for: source, key: kTISPropertyInputSourceIsSelectCapable) ?? false
       )
     }
+  }
+
+  private func isParentEnabled() -> Bool {
+    guard let parent = inputSources[ParetlyInputSource.bundleIdentifier] else {
+      return false
+    }
+    return getBool(for: parent, key: kTISPropertyInputSourceIsEnabled) ?? false
   }
 
   private func enableParent() -> Bool {

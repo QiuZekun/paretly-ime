@@ -62,6 +62,11 @@ struct ParetlyUpdatePreferences {
 
 private final class ParetlyUpdateProgressPanel: NSPanel {
   var onCancel: (() -> Void)?
+  weak var cancelButton: NSButton?
+
+  @objc func handleCancelButton(_ sender: Any?) {
+    onCancel?()
+  }
 
   override func cancelOperation(_ sender: Any?) {
     onCancel?()
@@ -71,12 +76,25 @@ private final class ParetlyUpdateProgressPanel: NSPanel {
 final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
   static let shared = ParetlyUpdatePresenter()
 
+  var urlSessionConfigurationProvider: () -> URLSessionConfiguration = { .ephemeral }
+  var downloadsDirectoryProvider: () throws -> URL = {
+    try FileManager.default.url(
+      for: .downloadsDirectory,
+      in: .userDomainMask,
+      appropriateFor: nil,
+      create: true
+    )
+  }
+  var alertPresenter: ((NSAlert) -> NSApplication.ModalResponse)?
+  var handoffExecutor: ((URL) -> Bool)?
+
   private let verificationQueue = DispatchQueue(
     label: "com.qiuzekun.inputmethod.Paretly.update-verify",
     qos: .userInitiated
   )
   private let stateLock = NSLock()
   private var activeDownloadID: UUID?
+  private var activeCommitGuard: ParetlyDownloadCommitGuard?
 
   private var checkInFlight = false
   private var manualCheckRequested = false
@@ -97,6 +115,22 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
   /// True while the download panel or an update modal alert is on screen.
   var hasVisibleUI: Bool {
     progressPanel != nil || presentingAlert
+  }
+
+  var isVerifyingDownload: Bool {
+    verifyingDownload
+  }
+
+  var activeProgressPanel: NSPanel? {
+    progressPanel
+  }
+
+  var activeProgressCancelButton: NSButton? {
+    progressPanel?.cancelButton
+  }
+
+  func startDownloadForTesting(_ release: ParetlyRelease) {
+    download(release)
   }
 
   func checkAutomaticallyIfDue() {
@@ -135,10 +169,6 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     fetchReleases(manual: true)
   }
 
-  @objc private func cancelDownloadAction(_ sender: Any?) {
-    cancelDownload()
-  }
-
   func cancelDownload() {
     clearDownloadToken()
     resetDownloadState()
@@ -146,24 +176,43 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     restoreIfIdle()
   }
 
-  private func beginDownloadToken() -> UUID {
+  private func cancelDownload(matching token: UUID) {
+    guard isCurrentDownload(token) else { return }
+    cancelDownload()
+  }
+
+  private func beginDownloadToken() -> (id: UUID, commitGuard: ParetlyDownloadCommitGuard) {
     let id = UUID()
+    let commitGuard = ParetlyDownloadCommitGuard()
     stateLock.lock()
+    let previousGuard = activeCommitGuard
     activeDownloadID = id
+    activeCommitGuard = commitGuard
     stateLock.unlock()
-    return id
+    previousGuard?.cancel()
+    return (id, commitGuard)
   }
 
   private func clearDownloadToken() {
     stateLock.lock()
     activeDownloadID = nil
+    let guardToCancel = activeCommitGuard
+    activeCommitGuard = nil
     stateLock.unlock()
+    guardToCancel?.cancel()
+  }
+
+  private func currentDownloadSession() -> (id: UUID, commitGuard: ParetlyDownloadCommitGuard)? {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    guard let id = activeDownloadID, let commitGuard = activeCommitGuard else {
+      return nil
+    }
+    return (id, commitGuard)
   }
 
   private func currentDownloadToken() -> UUID? {
-    stateLock.lock()
-    defer { stateLock.unlock() }
-    return activeDownloadID
+    currentDownloadSession()?.id
   }
 
   private func isCurrentDownload(_ id: UUID) -> Bool {
@@ -395,17 +444,20 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
       inform(title: failure.title, detail: failure.detail)
       return
     }
-    _ = beginDownloadToken()
+    let downloadSession = beginDownloadToken()
     expectedAsset = release.installer
     checksumAsset = release.checksum
     expectedVersion = release.version.display
     finishedDownload = false
     verifyingDownload = false
-    showProgress(title: String(
-      format: NSLocalizedString("Downloading Paretly %@…", comment: "Update"),
-      release.version.display
-    ))
-    let configuration = URLSessionConfiguration.ephemeral
+    showProgress(
+      title: String(
+        format: NSLocalizedString("Downloading Paretly %@…", comment: "Update"),
+        release.version.display
+      ),
+      token: downloadSession.id
+    )
+    let configuration = urlSessionConfigurationProvider()
     configuration.timeoutIntervalForRequest = 60
     let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
     self.session = session
@@ -416,7 +468,8 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     task.resume()
   }
 
-  private func showProgress(title: String) {
+  private func showProgress(title: String, token: UUID) {
+    closeProgress()
     ParetlyWindowActivation.promote()
     let panel = ParetlyUpdateProgressPanel(
       contentRect: NSRect(x: 0, y: 0, width: 380, height: 120),
@@ -428,7 +481,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     panel.isReleasedWhenClosed = false
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     panel.onCancel = { [weak self] in
-      self?.cancelDownload()
+      self?.cancelDownload(matching: token)
     }
     let label = NSTextField(labelWithString: title)
     label.frame = NSRect(x: 20, y: 82, width: 340, height: 20)
@@ -438,8 +491,8 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     indicator.startAnimation(nil)
     let cancelButton = NSButton(
       title: NSLocalizedString("Cancel", comment: "Update"),
-      target: self,
-      action: #selector(cancelDownloadAction(_:))
+      target: panel,
+      action: #selector(ParetlyUpdateProgressPanel.handleCancelButton(_:))
     )
     cancelButton.bezelStyle = .rounded
     cancelButton.keyEquivalent = "\u{1b}"
@@ -447,6 +500,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     let buttonWidth = max(84, cancelButton.frame.width + 12)
     let buttonHeight = max(28, cancelButton.frame.height)
     cancelButton.frame = NSRect(x: 360 - buttonWidth, y: 14, width: buttonWidth, height: buttonHeight)
+    panel.cancelButton = cancelButton
     panel.contentView?.addSubview(label)
     panel.contentView?.addSubview(indicator)
     panel.contentView?.addSubview(cancelButton)
@@ -475,12 +529,14 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     guard session === self.session else {
       return
     }
-    guard let token = currentDownloadToken() else {
+    guard let downloadSession = currentDownloadSession() else {
       resetDownloadState()
       closeProgress()
       restoreIfIdle()
       return
     }
+    let token = downloadSession.id
+    let commitGuard = downloadSession.commitGuard
 
     finishedDownload = true
     let asset = expectedAsset
@@ -537,6 +593,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
 
     beginBackgroundVerification(
       token: token,
+      commitGuard: commitGuard,
       stagedURL: stagedURL,
       asset: asset,
       checksum: checksum,
@@ -572,8 +629,17 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     )
   }
 
+  private static func isCancelledError(_ error: Error?) -> Bool {
+    if (error as? URLError)?.code == .cancelled {
+      return true
+    }
+    let nsError = error as NSError?
+    return nsError?.domain == NSURLErrorDomain && nsError?.code == NSURLErrorCancelled
+  }
+
   private func beginBackgroundVerification(
     token: UUID,
+    commitGuard: ParetlyDownloadCommitGuard,
     stagedURL: URL,
     asset: ParetlyReleaseAsset,
     checksum: ParetlyReleaseAsset?,
@@ -583,7 +649,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
       defer {
         try? FileManager.default.removeItem(at: stagedURL)
       }
-      guard let self, self.isCurrentDownload(token) else {
+      guard let self, self.isCurrentDownload(token), !commitGuard.isCancelled else {
         return
       }
       do {
@@ -591,7 +657,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
           throw metadataError
         }
         let data = try Data(contentsOf: stagedURL)
-        guard self.isCurrentDownload(token) else {
+        guard self.isCurrentDownload(token), !commitGuard.isCancelled else {
           return
         }
         guard data.count == asset.byteCount else {
@@ -602,6 +668,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
         }
         self.fetchAndVerifyChecksum(
           token: token,
+          commitGuard: commitGuard,
           packageData: data,
           installer: asset,
           checksum: checksum,
@@ -615,6 +682,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
 
   private func fetchAndVerifyChecksum(
     token: UUID,
+    commitGuard: ParetlyDownloadCommitGuard,
     packageData: Data,
     installer: ParetlyReleaseAsset,
     checksum: ParetlyReleaseAsset,
@@ -624,7 +692,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     request.setValue("Paretly", forHTTPHeaderField: "User-Agent")
     request.timeoutInterval = 30
 
-    let configuration = URLSessionConfiguration.ephemeral
+    let configuration = urlSessionConfigurationProvider()
     configuration.timeoutIntervalForRequest = 30
     configuration.timeoutIntervalForResource = 30
     let checksumSession = URLSession(configuration: configuration)
@@ -632,16 +700,21 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     let task = checksumSession.dataTask(with: request) { [weak self] downloaded, response, error in
       checksumSession.finishTasksAndInvalidate()
       guard let self else { return }
-      if (error as? URLError)?.code == .cancelled {
+      guard self.isCurrentDownload(token), !commitGuard.isCancelled else {
         return
       }
-      let nsError = error as NSError?
-      if nsError?.domain == NSURLErrorDomain && nsError?.code == NSURLErrorCancelled {
+      if Self.isCancelledError(error) {
+        // The .sha256 request was cancelled without `cancelDownload()` having
+        // cleared `token`: exit verifyingDownload, close progress, alert, and sync.
+        self.finishVerificationWithError(
+          ParetlyDownloadVerificationError.checksumDownloadFailed,
+          token: token
+        )
         return
       }
       let statusCode = (response as? HTTPURLResponse)?.statusCode
       self.verificationQueue.async { [weak self] in
-        guard let self, self.isCurrentDownload(token) else {
+        guard let self, self.isCurrentDownload(token), !commitGuard.isCancelled else {
           return
         }
         do {
@@ -653,10 +726,14 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
             checksumData: downloaded,
             checksumFailed: error != nil
           )
-          guard self.isCurrentDownload(token) else {
+          guard self.isCurrentDownload(token), !commitGuard.isCancelled else {
             return
           }
-          let destination = try self.installDownload(packageData, version: version)
+          let destination = try self.installDownload(
+            packageData,
+            version: version,
+            commitGuard: commitGuard
+          )
           self.clearQuarantine(destination)
           DispatchQueue.main.async { [weak self] in
             self?.completeVerifiedDownload(destination: destination, token: token)
@@ -672,7 +749,7 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
         checksumSession.invalidateAndCancel()
         return
       }
-      guard self.isCurrentDownload(token) else {
+      guard self.isCurrentDownload(token), !commitGuard.isCancelled else {
         checksumSession.invalidateAndCancel()
         self.restoreIfIdle()
         return
@@ -693,8 +770,12 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     let opened: Bool
     switch ParetlyManualUpdate.handoff() {
     case .revealAndOpen:
-      NSWorkspace.shared.activateFileViewerSelecting([destination])
-      opened = NSWorkspace.shared.open(destination)
+      if let handoffExecutor {
+        opened = handoffExecutor(destination)
+      } else {
+        NSWorkspace.shared.activateFileViewerSelecting([destination])
+        opened = NSWorkspace.shared.open(destination)
+      }
     }
     let copy = ParetlyManualUpdate.completionCopy(openedInstaller: opened)
     inform(
@@ -708,6 +789,12 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       guard self.isCurrentDownload(token) else {
+        self.restoreIfIdle()
+        return
+      }
+      if (error as? ParetlyManualUpdateError) == .cancelled {
+        self.resetDownloadState()
+        self.closeProgress()
         self.restoreIfIdle()
         return
       }
@@ -727,14 +814,18 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     }
   }
 
-  private func installDownload(_ data: Data, version: String?) throws -> URL {
-    let downloads = try FileManager.default.url(
-      for: .downloadsDirectory,
-      in: .userDomainMask,
-      appropriateFor: nil,
-      create: true
+  private func installDownload(
+    _ data: Data,
+    version: String?,
+    commitGuard: ParetlyDownloadCommitGuard
+  ) throws -> URL {
+    let downloads = try downloadsDirectoryProvider()
+    return try ParetlyManualUpdate.writePackage(
+      data: data,
+      in: downloads,
+      version: version,
+      commitGuard: commitGuard
     )
-    return try ParetlyManualUpdate.writePackage(data: data, in: downloads, version: version)
   }
 
   /// The file is one this process just wrote into the user's Downloads
@@ -748,8 +839,14 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
   }
 
   private func closeProgress() {
-    progressPanel?.onCancel = nil
-    progressPanel?.close()
+    if let panel = progressPanel {
+      ParetlyWindowActivation.noteClosed(panel)
+      panel.onCancel = nil
+      panel.cancelButton?.target = nil
+      panel.cancelButton?.action = nil
+      panel.orderOut(nil)
+      panel.close()
+    }
     progressPanel = nil
     progressIndicator = nil
     progressLabel = nil
@@ -775,6 +872,9 @@ final class ParetlyUpdatePresenter: NSObject, URLSessionDownloadDelegate {
     }
     if alert.buttons.count >= 2 {
       alert.buttons[1].keyEquivalent = "\u{1b}"
+    }
+    if let alertPresenter {
+      return alertPresenter(alert)
     }
     activateForAlert()
     alert.window.level = .floating

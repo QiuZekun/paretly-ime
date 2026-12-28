@@ -120,6 +120,10 @@
 		A7E1C1032C0A000100000103 /* ParetlyAboutWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1C1012C0A000100000101 /* ParetlyAboutWindow.swift */; };
 		A7E1C1122C0A000100000112 /* ParetlyCaretRect.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1C1112C0A000100000111 /* ParetlyCaretRect.swift */; };
 		A7E1C1132C0A000100000113 /* ParetlyCaretRect.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1C1112C0A000100000111 /* ParetlyCaretRect.swift */; };
+		A7E1C1212C0A000100000121 /* ParetlyCandidatePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1A0022C0A000100000001 /* ParetlyCandidatePreview.swift */; };
+		A7E1C1222C0A000100000122 /* ParetlySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1A0032C0A000100000001 /* ParetlySettingsView.swift */; };
+		A7E1C1232C0A000100000123 /* ParetlySettingsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1A0042C0A000100000001 /* ParetlySettingsWindow.swift */; };
+		A7E1C1242C0A000100000124 /* ParetlyUpdateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1A0432C0A000100000023 /* ParetlyUpdateController.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -729,6 +733,10 @@
 				A7E1B00B2C0A0001000000BB /* SquirrelView.swift in Sources */,
 				A7E1B00C2C0A0001000000BC /* SquirrelTheme.swift in Sources */,
 				A7E1B00D2C0A0001000000BD /* ParetlyTryField.swift in Sources */,
+				A7E1C1212C0A000100000121 /* ParetlyCandidatePreview.swift in Sources */,
+				A7E1C1222C0A000100000122 /* ParetlySettingsView.swift in Sources */,
+				A7E1C1232C0A000100000123 /* ParetlySettingsWindow.swift in Sources */,
+				A7E1C1242C0A000100000124 /* ParetlyUpdateController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

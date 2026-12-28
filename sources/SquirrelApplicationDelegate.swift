@@ -21,6 +21,8 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   var config: SquirrelConfig?
   var panel: SquirrelPanel?
   var enableNotifications = false
+  private let deployStateLock = NSLock()
+  private var lastDeployFailed = false
   private var workspaceObservers: [NSObjectProtocol] = []
   private var distributedObservers: [NSObjectProtocol] = []
   // Sparkle stays linked for the existing project, but it is not started.
@@ -29,6 +31,36 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   let updateController = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
   var supportsGentleScheduledUpdateReminders: Bool {
     true
+  }
+
+  override init() {
+    super.init()
+    installSettingsBridge()
+  }
+
+  private func installSettingsBridge() {
+    ParetlySettingsBridge.deploy = { [weak self] in
+      self?.deploy() ?? false
+    }
+    ParetlySettingsBridge.detachCandidatePanelFromSettings = { [weak self] in
+      self?.panel?.detachFromSettings()
+    }
+  }
+
+  fileprivate func recordDeployFailure(_ failed: Bool) {
+    deployStateLock.lock()
+    if failed {
+      lastDeployFailed = true
+    } else {
+      lastDeployFailed = false
+    }
+    deployStateLock.unlock()
+  }
+
+  private func didLastDeployFail() -> Bool {
+    deployStateLock.lock()
+    defer { deployStateLock.unlock() }
+    return lastDeployFailed
   }
 
   func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
@@ -61,6 +93,7 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   }
 
   func applicationWillFinishLaunching(_ notification: Notification) {
+    installSettingsBridge()
     panel = SquirrelPanel(position: .zero)
     addObservers()
     ParetlyWindowActivation.occupancy = {
@@ -97,15 +130,18 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
     panel?.hide()
   }
 
-  func deploy() {
+  @discardableResult
+  func deploy() -> Bool {
     print("Start maintenance...")
+    recordDeployFailure(false)
     // Drop the try-field session before finalize so a reused session id
     // cannot skip the schema reload. Called again when maintenance finishes.
     ParetlyTryTyping.shared.noteDeployed()
     self.shutdownRime()
-    self.startRime(fullCheck: true)
-    self.loadSettings()
+    let configDeployed = self.startRime(fullCheck: true)
+    let settingsLoaded = self.loadSettings()
     ParetlyTryTyping.shared.noteDeployed()
+    return configDeployed && settingsLoaded && !didLastDeployFail()
   }
 
   func syncUserData() {
@@ -165,6 +201,7 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   func setupRime() {
     createDirIfNotExist(path: SquirrelApp.userDir)
     createDirIfNotExist(path: SquirrelApp.logDir)
+    installBundledLunarData()
     // swiftlint:disable identifier_name
     let notification_handler: @convention(c) (UnsafeMutableRawPointer?, RimeSessionId, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = notificationHandler
     let context_object = Unmanaged.passUnretained(self).toOpaque()
@@ -182,23 +219,28 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
     rimeAPI.setup(&squirrelTraits)
   }
 
-  func startRime(fullCheck: Bool) {
+  @discardableResult
+  func startRime(fullCheck: Bool) -> Bool {
     print("Initializing la rime...")
+    installBundledLunarData()
     rimeAPI.initialize(nil)
     // check for configuration updates
+    var deployed = true
     if rimeAPI.start_maintenance(fullCheck) {
       // update squirrel config
       // print("[DEBUG] maintenance suceeds")
-      _ = rimeAPI.deploy_config_file("paretly.yaml", "config_version")
+      deployed = rimeAPI.deploy_config_file("paretly.yaml", "config_version")
     } else {
       // print("[DEBUG] maintenance fails")
     }
+    return deployed
   }
 
-  func loadSettings() {
+  @discardableResult
+  func loadSettings() -> Bool {
     config = SquirrelConfig()
     if !config!.openBaseConfig() {
-      return
+      return false
     }
 
     enableNotifications = config!.getString("show_notifications_when") != "never"
@@ -207,6 +249,15 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
       panel.load(config: config, forDarkMode: false, userStyleOverrides: overrides)
       panel.load(config: config, forDarkMode: true, userStyleOverrides: overrides)
     }
+    return true
+  }
+
+  private func installBundledLunarData() {
+    guard let support = Bundle.main.sharedSupportPath else { return }
+    ParetlyRimePaths.installBundledLunarDatabaseIfNeeded(
+      sharedSupportDirectory: URL(fileURLWithPath: support, isDirectory: true),
+      userDirectory: SquirrelApp.userDir
+    )
   }
 
   func loadSettings(for schemaID: String) {
@@ -316,7 +367,11 @@ private func notificationHandler(contextObject: UnsafeMutableRawPointer?, sessio
     case "success":
       SquirrelApplicationDelegate.showMessage(msgText: NSLocalizedString("deploy_success", comment: ""))
     case "failure":
+      delegate.recordDeployFailure(true)
       SquirrelApplicationDelegate.showMessage(msgText: NSLocalizedString("deploy_failure", comment: ""))
+      DispatchQueue.main.async {
+        ParetlySettingsController.shared.noteDeployFailure()
+      }
     default:
       break
     }

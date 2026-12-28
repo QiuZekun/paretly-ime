@@ -14,6 +14,70 @@
 import AppKit
 import Carbon
 import CoreServices
+import Darwin
+
+enum ParetlyRimePaths {
+  static let defaultUserDirectory: URL = {
+    if let pwuid = getpwuid(getuid()) {
+      return URL(
+        fileURLWithFileSystemRepresentation: pwuid.pointee.pw_dir,
+        isDirectory: true,
+        relativeTo: nil
+      ).appending(components: "Library", "Rime")
+    }
+    if let library = try? FileManager.default.url(
+      for: .libraryDirectory,
+      in: .userDomainMask,
+      appropriateFor: nil,
+      create: false
+    ) {
+      return library.appendingPathComponent("Rime", isDirectory: true)
+    }
+    return FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Rime", isDirectory: true)
+  }()
+
+  /// Copies `SharedSupport/lua/lunar.db` into `~/Library/Rime/lua/lunar.db`
+  /// when the bundled file exists and the user file does not, so Rime ICE's
+  /// lunar date translator (`N20261228`) works out of the box without ever
+  /// overwriting an existing user file or symlink.
+  @discardableResult
+  static func installBundledLunarDatabaseIfNeeded(
+    sharedSupportDirectory: URL,
+    userDirectory: URL,
+    fileManager: FileManager = .default
+  ) -> Bool {
+    let source = sharedSupportDirectory
+      .appendingPathComponent("lua", isDirectory: true)
+      .appendingPathComponent("lunar.db")
+    var sourceIsDir: ObjCBool = false
+    guard fileManager.fileExists(atPath: source.path, isDirectory: &sourceIsDir),
+          !sourceIsDir.boolValue else {
+      return false
+    }
+    let userLuaDir = userDirectory.appendingPathComponent("lua", isDirectory: true)
+    let destination = userLuaDir.appendingPathComponent("lunar.db")
+    var destStat = stat()
+    if lstat(destination.path, &destStat) == 0 || fileManager.fileExists(atPath: destination.path) {
+      return false
+    }
+    do {
+      try fileManager.createDirectory(at: userLuaDir, withIntermediateDirectories: true)
+      if lstat(destination.path, &destStat) == 0 || fileManager.fileExists(atPath: destination.path) {
+        return false
+      }
+      try fileManager.copyItem(at: source, to: destination)
+      return true
+    } catch {
+      return false
+    }
+  }
+}
+
+enum ParetlySettingsBridge {
+  static var deploy: () -> Bool = { false }
+  static var detachCandidatePanelFromSettings: () -> Void = {}
+}
 
 infix operator ?= : AssignmentPrecedence
 // swiftlint:disable:next operator_whitespace

@@ -470,6 +470,39 @@ struct ParetlyUpdateAlertCopy: Equatable {
   var informational: Bool
 }
 
+enum ParetlyManualUpdateError: Error, Equatable {
+  case cancelled
+}
+
+/// Synchronizes `cancelDownload()` with the final atomic file replacement in
+/// `ParetlyManualUpdate.writePackage` using a lock so a cancelled download can
+/// never overwrite an existing package in `~/Downloads`.
+final class ParetlyDownloadCommitGuard {
+  private let lock = NSLock()
+  private var cancelled = false
+
+  var isCancelled: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return cancelled
+  }
+
+  func cancel() {
+    lock.lock()
+    cancelled = true
+    lock.unlock()
+  }
+
+  func performIfActive<T>(_ work: () throws -> T) throws -> T {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !cancelled else {
+      throw ParetlyManualUpdateError.cancelled
+    }
+    return try work()
+  }
+}
+
 /// In-app update never runs the installer. The user installs the downloaded
 /// package themselves.
 enum ParetlyManualUpdate: Equatable {
@@ -497,12 +530,19 @@ enum ParetlyManualUpdate: Equatable {
   /// Writes the verified package into `directory` without ever deleting an
   /// existing directory, symlink, or special file. Regular files are replaced
   /// atomically via a same-directory temporary file and `replaceItemAt`.
+  /// When `commitGuard` is provided, the final atomic commit executes under
+  /// `commitGuard`'s lock and aborts (cleaning up the temp file) if cancelled.
   static func writePackage(
     data: Data,
     in directory: URL,
     version: String? = nil,
-    preferredName: String = ParetlyRelease.packageName
+    preferredName: String = ParetlyRelease.packageName,
+    commitGuard: ParetlyDownloadCommitGuard? = nil,
+    beforeCommit: (() -> Void)? = nil
   ) throws -> URL {
+    if commitGuard?.isCancelled == true {
+      throw ParetlyManualUpdateError.cancelled
+    }
     let fileManager = FileManager.default
     let tempURL = directory.appendingPathComponent(".paretly-download-\(UUID().uuidString).pkg.tmp")
     defer {
@@ -512,31 +552,39 @@ enum ParetlyManualUpdate: Equatable {
       }
     }
     try data.write(to: tempURL, options: .withoutOverwriting)
+    beforeCommit?()
 
-    let preferredURL = directory.appendingPathComponent(preferredName)
-    switch inspectDestination(preferredURL) {
-    case .absent:
-      do {
-        try fileManager.moveItem(at: tempURL, to: preferredURL)
-        return preferredURL
-      } catch {
-        // Race fallback if an item appeared after lstat.
-        if inspectDestination(preferredURL) == .regularFile {
-          let replaced = try fileManager.replaceItemAt(preferredURL, withItemAt: tempURL)
-          return replaced ?? preferredURL
+    let commitDestination: () throws -> URL = {
+      let preferredURL = directory.appendingPathComponent(preferredName)
+      switch inspectDestination(preferredURL) {
+      case .absent:
+        do {
+          try fileManager.moveItem(at: tempURL, to: preferredURL)
+          return preferredURL
+        } catch {
+          // Race fallback if an item appeared after lstat.
+          if inspectDestination(preferredURL) == .regularFile {
+            let replaced = try fileManager.replaceItemAt(preferredURL, withItemAt: tempURL)
+            return replaced ?? preferredURL
+          }
+          let fallbackURL = nonConflictingDestination(in: directory, version: version, preferredName: preferredName)
+          try fileManager.moveItem(at: tempURL, to: fallbackURL)
+          return fallbackURL
         }
+      case .regularFile:
+        let replaced = try fileManager.replaceItemAt(preferredURL, withItemAt: tempURL)
+        return replaced ?? preferredURL
+      case .nonRegularOrInaccessible:
         let fallbackURL = nonConflictingDestination(in: directory, version: version, preferredName: preferredName)
         try fileManager.moveItem(at: tempURL, to: fallbackURL)
         return fallbackURL
       }
-    case .regularFile:
-      let replaced = try fileManager.replaceItemAt(preferredURL, withItemAt: tempURL)
-      return replaced ?? preferredURL
-    case .nonRegularOrInaccessible:
-      let fallbackURL = nonConflictingDestination(in: directory, version: version, preferredName: preferredName)
-      try fileManager.moveItem(at: tempURL, to: fallbackURL)
-      return fallbackURL
     }
+
+    if let commitGuard {
+      return try commitGuard.performIfActive(commitDestination)
+    }
+    return try commitDestination()
   }
 
   private enum DestinationDisposition: Equatable {

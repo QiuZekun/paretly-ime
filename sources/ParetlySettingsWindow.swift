@@ -24,12 +24,24 @@ enum ThemeStatusKind: Equatable {
 
 final class ParetlySettingsModel: ObservableObject {
   @Published var schemes: [ThemeScheme] = []
-  @Published var colorScheme = ThemeSettings.fallback.colorScheme
-  @Published var colorSchemeDark = ThemeSettings.fallback.colorSchemeDark
-  @Published var candidateListLayout = ThemeSettings.fallback.candidateListLayout
-  @Published var fontPoint = ThemeSettings.fallback.fontPoint
-  @Published var labelFontPoint = ThemeSettings.fallback.labelFontPoint
-  @Published var cornerRadius = ThemeSettings.fallback.cornerRadius
+  @Published var colorScheme = ThemeSettings.fallback.colorScheme {
+    didSet { recordExplicitEdit(.colorScheme) }
+  }
+  @Published var colorSchemeDark = ThemeSettings.fallback.colorSchemeDark {
+    didSet { recordExplicitEdit(.colorSchemeDark) }
+  }
+  @Published var candidateListLayout = ThemeSettings.fallback.candidateListLayout {
+    didSet { recordExplicitEdit(.candidateListLayout) }
+  }
+  @Published var fontPoint = ThemeSettings.fallback.fontPoint {
+    didSet { recordExplicitEdit(.fontPoint) }
+  }
+  @Published var labelFontPoint = ThemeSettings.fallback.labelFontPoint {
+    didSet { recordExplicitEdit(.labelFontPoint) }
+  }
+  @Published var cornerRadius = ThemeSettings.fallback.cornerRadius {
+    didSet { recordExplicitEdit(.cornerRadius) }
+  }
   @Published var activeSlot: ThemeSlot = .light
   @Published var previewDark = false
   @Published var statusText = ""
@@ -47,26 +59,54 @@ final class ParetlySettingsModel: ObservableObject {
     }
   }
 
+  var userDirectoryProvider: () -> URL = { ParetlyRimePaths.defaultUserDirectory }
+  var bundledConfigURLProvider: () -> URL? = {
+    guard let support = Bundle.main.sharedSupportPath else { return nil }
+    return URL(fileURLWithPath: support, isDirectory: true)
+      .appendingPathComponent(ParetlyThemeDocument.configFileName)
+  }
+  var deployHandler: () -> Bool = { ParetlySettingsBridge.deploy() }
+
   private var baseline = ThemeSettings.fallback
   private var loaded = ThemeSettings.fallback
+  private var explicitStyleKeys: Set<ThemeSettingKey> = []
+  private var suppressExplicitTracking = false
   private var applyInFlight = false
 
+  init(
+    userDirectoryProvider: (() -> URL)? = nil,
+    bundledConfigURLProvider: (() -> URL?)? = nil,
+    deployHandler: (() -> Bool)? = nil
+  ) {
+    if let userDirectoryProvider {
+      self.userDirectoryProvider = userDirectoryProvider
+    }
+    if let bundledConfigURLProvider {
+      self.bundledConfigURLProvider = bundledConfigURLProvider
+    }
+    if let deployHandler {
+      self.deployHandler = deployHandler
+    }
+  }
+
+  private func recordExplicitEdit(_ key: ThemeSettingKey) {
+    guard !suppressExplicitTracking else { return }
+    explicitStyleKeys.insert(key)
+  }
+
   func reload() {
-    guard let support = Bundle.main.sharedSupportPath else {
+    guard let bundledURL = bundledConfigURLProvider(),
+          let bundled = try? String(contentsOf: bundledURL, encoding: .utf8) else {
       showReadFailure()
       return
     }
-    let bundledURL = URL(fileURLWithPath: support, isDirectory: true).appendingPathComponent(ParetlyThemeDocument.configFileName)
-    guard let bundled = try? String(contentsOf: bundledURL, encoding: .utf8) else {
-      showReadFailure()
-      return
-    }
-    let userURL = SquirrelApp.userDir.appendingPathComponent(ParetlyThemeDocument.configFileName)
+    let userDir = userDirectoryProvider()
+    let userURL = userDir.appendingPathComponent(ParetlyThemeDocument.configFileName)
     let userText = readIfPresent(userURL)
     if FileManager.default.fileExists(atPath: userURL.path), userText == nil {
       banner = NSLocalizedString("Could not read the user theme file.", comment: "Settings")
     }
-    let customURL = SquirrelApp.userDir.appendingPathComponent(ParetlyThemeDocument.customFileName)
+    let customURL = userDir.appendingPathComponent(ParetlyThemeDocument.customFileName)
     let result = ParetlyThemeDocument.load(
       bundledYAML: bundled,
       userYAML: userText,
@@ -75,12 +115,15 @@ final class ParetlySettingsModel: ObservableObject {
     schemes = result.schemes
     baseline = clamped(result.baseline)
     loaded = clamped(result.effective)
+    suppressExplicitTracking = true
     colorScheme = loaded.colorScheme
     colorSchemeDark = loaded.colorSchemeDark
     candidateListLayout = loaded.candidateListLayout
     fontPoint = loaded.fontPoint
     labelFontPoint = loaded.labelFontPoint
     cornerRadius = loaded.cornerRadius
+    suppressExplicitTracking = false
+    explicitStyleKeys.removeAll()
     if result.schemes.isEmpty {
       banner = NSLocalizedString("No color schemes found in paretly.yaml.", comment: "Settings")
     } else if banner == nil || userText != nil || !FileManager.default.fileExists(atPath: userURL.path) {
@@ -153,7 +196,14 @@ final class ParetlySettingsModel: ObservableObject {
   func applyAndDeploy() {
     if applyInFlight { return }
     let edited = editedSettings()
-    let edits = ParetlyThemeDocument.changedPatchEdits(baseline: baseline, loaded: loaded, edited: edited)
+    let activeSchemes = [scheme(id: edited.colorScheme), scheme(id: edited.colorSchemeDark)].compactMap { $0 }
+    let edits = ParetlyThemeDocument.changedPatchEdits(
+      baseline: baseline,
+      loaded: loaded,
+      edited: edited,
+      activeSchemes: activeSchemes,
+      explicitKeys: explicitStyleKeys
+    )
     var known = Set(schemes.map(\.id))
     known.insert(loaded.colorScheme)
     known.insert(loaded.colorSchemeDark)
@@ -164,31 +214,52 @@ final class ParetlySettingsModel: ObservableObject {
       statusKind = .err
     case .deployOnly:
       beginApply()
-      NSApp.squirrelAppDelegate.deploy()
-      statusText = NSLocalizedString("Redeployed.", comment: "Settings")
-      statusKind = .ok
-      endApply()
+      defer { endApply() }
+      if deployHandler() {
+        statusText = NSLocalizedString("Redeployed.", comment: "Settings")
+        statusKind = .ok
+      } else {
+        statusText = NSLocalizedString("deploy_failure", comment: "")
+        statusKind = .err
+      }
     case .saveThenDeploy:
       beginApply()
+      defer { endApply() }
       statusText = NSLocalizedString("Writing…", comment: "Settings")
       statusKind = .neutral
       do {
-        let wrote = try ParetlyThemeDocument.writeCustomFile(edits: edits, userDirectory: SquirrelApp.userDir)
+        let wrote = try ParetlyThemeDocument.writeCustomFile(edits: edits, userDirectory: userDirectoryProvider())
         if wrote {
           loaded = edited
-          NSApp.squirrelAppDelegate.deploy()
-          statusText = NSLocalizedString("Saved and redeployed.", comment: "Settings")
-          statusKind = .ok
+          explicitStyleKeys.removeAll()
+          if deployHandler() {
+            statusText = NSLocalizedString("Saved and redeployed.", comment: "Settings")
+            statusKind = .ok
+          } else {
+            statusText = NSLocalizedString("deploy_failure", comment: "")
+            statusKind = .err
+          }
         } else {
-          NSApp.squirrelAppDelegate.deploy()
-          statusText = NSLocalizedString("Redeployed.", comment: "Settings")
-          statusKind = .ok
+          if deployHandler() {
+            explicitStyleKeys.removeAll()
+            statusText = NSLocalizedString("Redeployed.", comment: "Settings")
+            statusKind = .ok
+          } else {
+            statusText = NSLocalizedString("deploy_failure", comment: "")
+            statusKind = .err
+          }
         }
       } catch {
         statusText = NSLocalizedString("Could not write paretly.custom.yaml.", comment: "Settings")
         statusKind = .err
       }
-      endApply()
+    }
+  }
+
+  func noteDeployFailure() {
+    if statusKind == .ok || applying {
+      statusText = NSLocalizedString("deploy_failure", comment: "")
+      statusKind = .err
     }
   }
 
@@ -300,13 +371,17 @@ final class ParetlySettingsController: NSWindowController, NSWindowDelegate {
     ParetlyWindowActivation.show(window)
   }
 
+  func noteDeployFailure() {
+    model.noteDeployFailure()
+  }
+
   func windowWillClose(_ notification: Notification) {
     ParetlyTryTyping.shared.end()
     // The try-field parents the candidate panel to this window. Closing
     // Settings has to drop that parent even when the field is no longer the
     // first responder; a child of an ordered-out window never appears in
     // Typora or any other client.
-    NSApp.squirrelAppDelegate.panel?.detachFromSettings()
+    ParetlySettingsBridge.detachCandidatePanelFromSettings()
     let closing = notification.object as? NSWindow
     ParetlyWindowActivation.noteClosed(closing)
     DispatchQueue.main.async {

@@ -182,6 +182,115 @@ final class ParetlyInputSourceTests: XCTestCase {
     XCTAssertTrue(installer.contains("kTISPropertyInputSourceIsSelectCapable"))
     XCTAssertTrue(installer.contains("not registering again"))
     XCTAssertTrue(installer.contains("not enabling again"))
+    XCTAssertTrue(installer.contains("parentEnabled: isParentEnabled()"))
+  }
+
+  func testParentDisabledAndExplicitSingleModeEnablement() throws {
+    let hans = ParetlyInputSource.modeHans
+    let hant = ParetlyInputSource.modeHant
+    let missingHans = ParetlyInputModeState(id: hans, registered: false, enabled: false, selectable: false)
+    let readyHans = ParetlyInputModeState(id: hans, registered: true, enabled: true, selectable: true)
+    let hantOff = ParetlyInputModeState(id: hant, registered: true, enabled: false, selectable: false)
+    let readyHant = ParetlyInputModeState(id: hant, registered: true, enabled: true, selectable: true)
+
+    // Unregistered install must still register first even when parentEnabled is false.
+    XCTAssertEqual(
+      ParetlyInputInstall.action(modes: [missingHans], parentEnabled: false),
+      .registerAndEnable
+    )
+
+    // Parent disabled while Hans is registered, enabled, and selectable must repair without re-registering.
+    XCTAssertEqual(
+      ParetlyInputInstall.action(modes: [readyHans, hantOff], parentEnabled: false),
+      .enableWithoutRegister
+    )
+    XCTAssertEqual(
+      ParetlyInputInstall.action(modes: [readyHans, readyHant], parentEnabled: false),
+      .enableWithoutRegister
+    )
+    // Repairing parent during postinstall (which passes both modes) keeps disabled Hant off.
+    XCTAssertEqual(
+      ParetlyInputInstall.action(
+        modes: [readyHans, hantOff],
+        parentEnabled: false,
+        requestedModes: ParetlyInputSource.modes
+      ),
+      .enableWithoutRegister
+    )
+    XCTAssertEqual(
+      ParetlyInputInstall.modesToEnable(
+        requested: ParetlyInputSource.modes,
+        alreadyEnabled: [hans]
+      ),
+      [hans]
+    )
+
+    // Upgrade passing both modes when Hans is healthy, Hant was turned off, and parent is enabled stays .leaveAlone.
+    XCTAssertEqual(
+      ParetlyInputInstall.action(
+        modes: [readyHans, hantOff],
+        parentEnabled: true,
+        requestedModes: ParetlyInputSource.modes
+      ),
+      .leaveAlone
+    )
+
+    // Explicit single-mode request (e.g. select(mode: .hant) or --enable-input-source ...Hant)
+    // must NOT be swallowed by .leaveAlone and must enable the requested Hant mode.
+    XCTAssertEqual(
+      ParetlyInputInstall.action(
+        modes: [readyHans, hantOff],
+        parentEnabled: true,
+        requestedModes: [hant]
+      ),
+      .enableWithoutRegister
+    )
+    XCTAssertEqual(
+      ParetlyInputInstall.modesToEnable(
+        requested: [hant],
+        alreadyEnabled: [hans]
+      ),
+      [hant]
+    )
+    // Requesting an already-healthy single mode with healthy parent leaves it alone.
+    XCTAssertEqual(
+      ParetlyInputInstall.action(
+        modes: [readyHans, hantOff],
+        parentEnabled: true,
+        requestedModes: [hans]
+      ),
+      .leaveAlone
+    )
+
+    // Verify InputSource.swift checks only kTISPropertyInputSourceIsEnabled on parent (never IsSelectCapable).
+    let installer = try text("sources/InputSource.swift")
+    let parentFnStart = try XCTUnwrap(installer.range(of: "private func isParentEnabled() -> Bool"))
+    let enableParentStart = try XCTUnwrap(installer.range(of: "private func enableParent() -> Bool"))
+    let parentFnBody = String(installer[parentFnStart.lowerBound..<enableParentStart.lowerBound])
+    XCTAssertTrue(parentFnBody.contains("ParetlyInputSource.bundleIdentifier"))
+    XCTAssertTrue(parentFnBody.contains("kTISPropertyInputSourceIsEnabled"))
+    XCTAssertFalse(parentFnBody.contains("kTISPropertyInputSourceIsSelectCapable"))
+
+    // Verify InfoPlist.xcstrings copyright is updated to Paretly 2026 in all 3 languages.
+    let infoStringsData = try Data(contentsOf: repoFile("resources/InfoPlist.xcstrings"))
+    let infoCatalog = try XCTUnwrap(JSONSerialization.jsonObject(with: infoStringsData) as? [String: Any])
+    let strings = try XCTUnwrap(infoCatalog["strings"] as? [String: Any])
+    let copyrightEntry = try XCTUnwrap(strings["NSHumanReadableCopyright"] as? [String: Any])
+    let localizations = try XCTUnwrap(copyrightEntry["localizations"] as? [String: Any])
+    for lang in ["en", "zh-Hans", "zh-Hant"] {
+      let langObj = try XCTUnwrap(localizations[lang] as? [String: Any], lang)
+      let unit = try XCTUnwrap(langObj["stringUnit"] as? [String: Any], lang)
+      let value = try XCTUnwrap(unit["value"] as? String, lang)
+      XCTAssertTrue(value.contains("2026"), "\(lang): \(value)")
+      XCTAssertTrue(value.contains("Paretly"), "\(lang): \(value)")
+      XCTAssertFalse(value.contains("RIME Developers"), "\(lang): \(value)")
+      XCTAssertFalse(value.contains("式恕堂"), "\(lang): \(value)")
+    }
+
+    // Verify README.md aligns with CHANGELOG.md on preserving disabled modes during upgrade.
+    let readme = try text("README.md")
+    XCTAssertTrue(readme.contains("不会强行重新启用已关闭的模式"))
+    XCTAssertTrue(readme.contains("preserves your existing mode toggles without re-enabling a mode you turned off"))
   }
 
   func testUpdateDownloadsThePackageInsteadOfInstallingIt() throws {

@@ -7,6 +7,7 @@
 //  This file is part of Paretly, a GPL-3.0 fork of Squirrel (鼠须管).
 //  See LICENSE.txt.
 
+import AppKit
 import Darwin
 import XCTest
 
@@ -609,6 +610,141 @@ final class ParetlyReleaseTests: XCTestCase {
     XCTAssertEqual(workflow.components(separatedBy: verifyLine).count - 1, 2)
   }
 
+  func testCancelCommitRaceNeverOverwritesExistingPackageAndCleansTempFiles() throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent("paretly-cancel-race-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+
+    let existingURL = dir.appendingPathComponent(ParetlyRelease.packageName)
+    let originalPayload = Data("precious-existing-package".utf8)
+    try originalPayload.write(to: existingURL, options: .atomic)
+
+    // 1. Deterministic race: cancel fires after temp file is written on disk, right before atomic replace.
+    let guard1 = ParetlyDownloadCommitGuard()
+    var sawTempDuringWrite = false
+    XCTAssertThrowsError(
+      try ParetlyManualUpdate.writePackage(
+        data: Data("new-cancelled-payload".utf8),
+        in: dir,
+        version: "0.1.0",
+        commitGuard: guard1,
+        beforeCommit: {
+          let entries = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+          sawTempDuringWrite = entries.contains { $0.contains(".tmp") }
+          guard1.cancel()
+        }
+      )
+    ) { error in
+      XCTAssertEqual(error as? ParetlyManualUpdateError, .cancelled)
+    }
+    XCTAssertTrue(sawTempDuringWrite, "Expected temp file to exist right before commit")
+    XCTAssertEqual(try Data(contentsOf: existingURL), originalPayload)
+    let leftovers1 = try fm.contentsOfDirectory(atPath: dir.path).filter { $0.contains(".tmp") }
+    XCTAssertTrue(leftovers1.isEmpty, "Temp files must be cleaned up after cancellation: \(leftovers1)")
+
+    // 2. Concurrent multi-thread race between cancel() and writePackage commit.
+    for iteration in 0..<24 {
+      try originalPayload.write(to: existingURL, options: .atomic)
+      let raceGuard = ParetlyDownloadCommitGuard()
+      let candidateData = Data("concurrent-payload-\(iteration)".utf8)
+      let finished = expectation(description: "write-\(iteration)")
+      var writeResult: Result<URL, Error>?
+
+      DispatchQueue.global(qos: .userInitiated).async {
+        writeResult = Result {
+          try ParetlyManualUpdate.writePackage(
+            data: candidateData,
+            in: dir,
+            version: "0.1.0",
+            commitGuard: raceGuard,
+            beforeCommit: {
+              raceGuard.cancel()
+            }
+          )
+        }
+        finished.fulfill()
+      }
+      wait(for: [finished], timeout: 5.0)
+      if case .failure(let err) = writeResult {
+        XCTAssertEqual(err as? ParetlyManualUpdateError, .cancelled)
+      } else {
+        XCTFail("Expected cancelled error when cancel() ran before commit")
+      }
+      XCTAssertEqual(try Data(contentsOf: existingURL), originalPayload)
+      let leftovers = try fm.contentsOfDirectory(atPath: dir.path).filter { $0.contains(".tmp") }
+      XCTAssertTrue(leftovers.isEmpty, "Temp files left on iteration \(iteration): \(leftovers)")
+    }
+  }
+
+  func testIndependentChecksumCancellationExitsVerifyingStateAndAlerts() throws {
+    let fm = FileManager.default
+    let downloadsDir = fm.temporaryDirectory.appendingPathComponent("paretly-sha-cancel-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: downloadsDir) }
+
+    let existingPkg = downloadsDir.appendingPathComponent(ParetlyRelease.packageName)
+    let existingBytes = Data("untouched-existing-pkg".utf8)
+    try existingBytes.write(to: existingPkg, options: .atomic)
+
+    let pkgPayload = Data("verified-candidate-pkg-bytes".utf8)
+    let pkgURL = URL(string: "https://paretly-mock.invalid/Paretly-unsigned.pkg")!
+    let shaURL = URL(string: "https://paretly-mock.invalid/Paretly-unsigned.pkg.sha256")!
+
+    MockUpdateURLProtocol.setHandler { request in
+      if request.url == pkgURL {
+        let response = HTTPURLResponse(url: pkgURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        return .success((response, pkgPayload))
+      }
+      if request.url == shaURL {
+        return .failure(URLError(.cancelled))
+      }
+      return .failure(URLError(.badURL))
+    }
+    defer { MockUpdateURLProtocol.setHandler(nil) }
+
+    let presenter = ParetlyUpdatePresenter()
+    presenter.downloadsDirectoryProvider = { downloadsDir }
+    presenter.urlSessionConfigurationProvider = {
+      let config = URLSessionConfiguration.ephemeral
+      config.protocolClasses = [MockUpdateURLProtocol.self]
+      return config
+    }
+
+    let alertPresented = expectation(description: "Checksum cancel error alert presented")
+    var capturedTitle = ""
+    presenter.alertPresenter = { alert in
+      capturedTitle = alert.messageText
+      alertPresented.fulfill()
+      return .alertFirstButtonReturn
+    }
+
+    let release = ParetlyRelease(
+      tag: "v0.1.0",
+      version: ParetlyVersion.parse("0.1.0")!,
+      notes: "",
+      installer: ParetlyReleaseAsset(
+        name: ParetlyRelease.packageName,
+        byteCount: pkgPayload.count,
+        downloadURL: pkgURL
+      ),
+      checksum: ParetlyReleaseAsset(
+        name: ParetlyRelease.checksumName,
+        byteCount: 84,
+        downloadURL: shaURL
+      )
+    )
+
+    presenter.startDownloadForTesting(release)
+    wait(for: [alertPresented], timeout: 5.0)
+
+    XCTAssertFalse(presenter.isVerifyingDownload, "verifyingDownload must be cleared when .sha256 cancels independently")
+    XCTAssertNil(presenter.activeProgressPanel, "Progress panel must be closed")
+    XCTAssertFalse(presenter.hasVisibleUI, "Update UI must report idle after alert dismissal")
+    XCTAssertFalse(capturedTitle.isEmpty)
+    XCTAssertEqual(try Data(contentsOf: existingPkg), existingBytes)
+  }
+
   private func sampleRelease(_ version: String) -> ParetlyRelease {
     ParetlyRelease(
       tag: "v" + version,
@@ -618,4 +754,48 @@ final class ParetlyReleaseTests: XCTestCase {
       checksum: nil
     )
   }
+}
+
+private final class MockUpdateURLProtocol: URLProtocol {
+  typealias Handler = (URLRequest) -> Result<(HTTPURLResponse, Data), Error>
+
+  private static let lock = NSLock()
+  private static var handler: Handler?
+
+  static func setHandler(_ newHandler: Handler?) {
+    lock.lock()
+    handler = newHandler
+    lock.unlock()
+  }
+
+  private static func currentHandler() -> Handler? {
+    lock.lock()
+    defer { lock.unlock() }
+    return handler
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool {
+    true
+  }
+
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+    request
+  }
+
+  override func startLoading() {
+    guard let handler = Self.currentHandler() else {
+      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+      return
+    }
+    switch handler(request) {
+    case .success(let (response, data)):
+      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+      client?.urlProtocol(self, didLoad: data)
+      client?.urlProtocolDidFinishLoading(self)
+    case .failure(let error):
+      client?.urlProtocol(self, didFailWithError: error)
+    }
+  }
+
+  override func stopLoading() {}
 }
