@@ -98,11 +98,16 @@ final class SquirrelView: NSView {
     for range in ranges {
       if let textRange = convert(range: range) {
         let rect = contentRect(range: textRange)
-        x0 = min(rect.minX, x0)
-        x1 = max(rect.maxX, x1)
-        y0 = min(rect.minY, y0)
-        y1 = max(rect.maxY, y1)
+        if rect.width.isFinite, rect.height.isFinite {
+          x0 = min(rect.minX, x0)
+          x1 = max(rect.maxX, x1)
+          y0 = min(rect.minY, y0)
+          y1 = max(rect.maxY, y1)
+        }
       }
+    }
+    guard x0.isFinite, x1.isFinite, y0.isFinite, y1.isFinite, x1 >= x0, y1 >= y0 else {
+      return .zero
     }
     return NSRect(x: x0, y: y0, width: x1-x0, height: y1-y0)
   }
@@ -116,6 +121,9 @@ final class SquirrelView: NSView {
       y0 = min(rect.minY, y0)
       y1 = max(rect.maxY, y1)
       return true
+    }
+    guard x0.isFinite, x1.isFinite, y0.isFinite, y1.isFinite, x1 >= x0, y1 >= y0 else {
+      return .zero
     }
     return NSRect(x: x0, y: y0, width: x1-x0, height: y1-y0)
   }
@@ -135,6 +143,8 @@ final class SquirrelView: NSView {
   // All draws happen here
   // swiftlint:disable:next cyclomatic_complexity
   override func draw(_ dirtyRect: NSRect) {
+    self.downPath = nil
+    self.upPath = nil
     var backgroundPath: CGPath?
     var preeditPath: CGPath?
     var candidatePaths: CGMutablePath?
@@ -669,7 +679,12 @@ private extension SquirrelView {
     outerBox.origin.x += max(0.0, theme.hilitedCornerRadius + theme.borderLineWidth) / 2.0 - extraExpansion
     outerBox.origin.y += preeditRect.size.height + max(0, theme.hilitedCornerRadius + theme.borderLineWidth) / 2 - extraExpansion
 
-    let effectiveRadius = max(0, theme.hilitedCornerRadius + 2 * extraExpansion / theme.hilitedCornerRadius * max(0, theme.cornerRadius - theme.hilitedCornerRadius))
+    let effectiveRadius: CGFloat
+    if theme.hilitedCornerRadius > 0 {
+      effectiveRadius = max(0, theme.hilitedCornerRadius + 2 * extraExpansion / theme.hilitedCornerRadius * max(0, theme.cornerRadius - theme.hilitedCornerRadius))
+    } else {
+      effectiveRadius = 0
+    }
 
     if theme.linear, let highlightedTextRange = convert(range: highlightedRange) {
       let (leadingRect, bodyRect, trailingRect) = multilineRects(forRange: highlightedTextRange, extraSurounding: separatorWidth, bounds: outerBox)

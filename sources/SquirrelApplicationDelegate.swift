@@ -21,6 +21,8 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   var config: SquirrelConfig?
   var panel: SquirrelPanel?
   var enableNotifications = false
+  private var workspaceObservers: [NSObjectProtocol] = []
+  private var distributedObservers: [NSObjectProtocol] = []
   // Sparkle stays linked for the existing project, but it is not started.
   // Updates use the GitHub Releases API in ParetlyUpdatePresenter. An unsigned
   // app cannot use Sparkle's EdDSA installer path.
@@ -77,9 +79,21 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    let workspaceCenter = NSWorkspace.shared.notificationCenter
+    for token in workspaceObservers {
+      workspaceCenter.removeObserver(token)
+    }
+    workspaceObservers.removeAll()
+
+    let distributedCenter = DistributedNotificationCenter.default()
+    for token in distributedObservers {
+      distributedCenter.removeObserver(token)
+    }
+    distributedObservers.removeAll()
+
     // swiftlint:disable:next notification_center_detachment
     NotificationCenter.default.removeObserver(self)
-    DistributedNotificationCenter.default().removeObserver(self)
+    distributedCenter.removeObserver(self)
     panel?.hide()
   }
 
@@ -189,8 +203,9 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
 
     enableNotifications = config!.getString("show_notifications_when") != "never"
     if let panel = panel, let config = self.config {
-      panel.load(config: config, forDarkMode: false)
-      panel.load(config: config, forDarkMode: true)
+      let overrides = ParetlyThemeDocument.patchedStyleKeys(inUserDirectory: SquirrelApp.userDir)
+      panel.load(config: config, forDarkMode: false, userStyleOverrides: overrides)
+      panel.load(config: config, forDarkMode: true, userStyleOverrides: overrides)
     }
   }
 
@@ -200,12 +215,13 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
     }
     let schema = SquirrelConfig()
     if let panel = panel, let config = self.config {
+      let overrides = ParetlyThemeDocument.patchedStyleKeys(inUserDirectory: SquirrelApp.userDir)
       if schema.open(schemaID: schemaID, baseConfig: config) && schema.has(section: "style") {
-        panel.load(config: schema, forDarkMode: false)
-        panel.load(config: schema, forDarkMode: true)
+        panel.load(config: schema, forDarkMode: false, userStyleOverrides: overrides)
+        panel.load(config: schema, forDarkMode: true, userStyleOverrides: overrides)
       } else {
-        panel.load(config: config, forDarkMode: false)
-        panel.load(config: config, forDarkMode: true)
+        panel.load(config: config, forDarkMode: false, userStyleOverrides: overrides)
+        panel.load(config: config, forDarkMode: true, userStyleOverrides: overrides)
       }
     }
     schema.close()
@@ -246,15 +262,33 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   // Input Menu.
   func addObservers() {
     let center = NSWorkspace.shared.notificationCenter
-    center.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: nil, using: workspaceWillPowerOff)
+    workspaceObservers.append(
+      center.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: nil) { [weak self] notification in
+        self?.workspaceWillPowerOff(notification)
+      }
+    )
 
     let notifCenter = DistributedNotificationCenter.default()
-    notifCenter.addObserver(forName: .init("ParetlyReloadNotification"), object: nil, queue: nil, using: rimeNeedsReload)
-    notifCenter.addObserver(forName: .init("ParetlySyncNotification"), object: nil, queue: nil, using: rimeNeedsSync)
-    notifCenter.addObserver(forName: .init("ParetlyShowSettingsNotification"), object: nil, queue: .main, using: rimeNeedsSettings)
-    notifCenter.addObserver(forName: ParetlyTermination.notificationName, object: nil, queue: .main) { _ in
-      ParetlyTermination.requestExit()
-    }
+    distributedObservers.append(
+      notifCenter.addObserver(forName: .init("ParetlyReloadNotification"), object: nil, queue: nil) { [weak self] notification in
+        self?.rimeNeedsReload(notification)
+      }
+    )
+    distributedObservers.append(
+      notifCenter.addObserver(forName: .init("ParetlySyncNotification"), object: nil, queue: nil) { [weak self] notification in
+        self?.rimeNeedsSync(notification)
+      }
+    )
+    distributedObservers.append(
+      notifCenter.addObserver(forName: .init("ParetlyShowSettingsNotification"), object: nil, queue: .main) { [weak self] notification in
+        self?.rimeNeedsSettings(notification)
+      }
+    )
+    distributedObservers.append(
+      notifCenter.addObserver(forName: ParetlyTermination.notificationName, object: nil, queue: .main) { _ in
+        ParetlyTermination.requestExit()
+      }
+    )
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -300,22 +334,39 @@ private func notificationHandler(contextObject: UnsafeMutableRawPointer?, sessio
   }
 
   if messageType == "schema", let messageValue = messageValue, let schemaName = try? /^[^\/]*\/(.*)$/.firstMatch(in: messageValue)?.output.1 {
-    delegate.showStatusMessage(msgTextLong: String(schemaName), msgTextShort: String(schemaName))
+    let name = String(schemaName)
+    if Thread.isMainThread {
+      delegate.showStatusMessage(msgTextLong: name, msgTextShort: name)
+    } else {
+      DispatchQueue.main.async {
+        delegate.showStatusMessage(msgTextLong: name, msgTextShort: name)
+      }
+    }
     return
   } else if messageType == "option" {
     let state = messageValue?.first != "!"
-    let optionName = if state {
+    let optionName: String? = if state {
       messageValue
+    } else if let messageValue {
+      String(messageValue.dropFirst())
     } else {
-      String(messageValue![messageValue!.index(after: messageValue!.startIndex)...])
+      nil
     }
-    if let optionName = optionName {
-      optionName.withCString { name in
+    if let optionName = optionName, !optionName.isEmpty {
+      let (longLabel, shortLabel): (String?, String?) = optionName.withCString { name in
         let stateLabelLong = delegate.rimeAPI.get_state_label_abbreviated(sessionId, name, state, false)
         let stateLabelShort = delegate.rimeAPI.get_state_label_abbreviated(sessionId, name, state, true)
-        let longLabel = stateLabelLong.str.map { String(cString: $0) }
-        let shortLabel = stateLabelShort.str.map { String(cString: $0) }
+        return (
+          stateLabelLong.str.map { String(cString: $0) },
+          stateLabelShort.str.map { String(cString: $0) }
+        )
+      }
+      if Thread.isMainThread {
         delegate.showStatusMessage(msgTextLong: longLabel, msgTextShort: shortLabel)
+      } else {
+        DispatchQueue.main.async {
+          delegate.showStatusMessage(msgTextLong: longLabel, msgTextShort: shortLabel)
+        }
       }
     }
   }

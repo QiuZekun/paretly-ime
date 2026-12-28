@@ -69,28 +69,68 @@ enum ParetlyCaretRect {
       let caret = normalized(client)
       return ParetlyCaretResolution(rect: caret, lastValid: caret)
     }
-    if let lastValid, isUsable(lastValid, screens: screens, clientWindows: []) {
-      let typing = typingScreen(screens: screens, mouse: mouse, clientWindows: clientWindows)
-      if typing == nil || typing?.intersects(lastValid) == true {
-        return ParetlyCaretResolution(rect: normalized(lastValid), lastValid: normalized(lastValid))
-      }
+    if let lastValid, canReuseLastValid(lastValid, screens: screens, mouse: mouse, clientWindows: clientWindows) {
+      let reused = normalized(lastValid)
+      return ParetlyCaretResolution(rect: reused, lastValid: reused)
     }
     let anchor = fallback(screens: screens, mouse: mouse, clientWindows: clientWindows)
-    return ParetlyCaretResolution(rect: anchor, lastValid: lastValid.flatMap { previous in
-      isUsable(previous, screens: screens, clientWindows: []) ? normalized(previous) : nil
-    })
+    let retained = lastValid.flatMap { previous in
+      canReuseLastValid(previous, screens: screens, mouse: mouse, clientWindows: clientWindows) ? normalized(previous) : nil
+    }
+    return ParetlyCaretResolution(rect: anchor, lastValid: retained)
   }
 
-  /// Largest normal window of the frontmost app that is not this process.
-  /// Window-server bounds are top-left origin; the returned rect is AppKit.
-  static func frontmostForeignWindowFrame(excludingPID pid: pid_t = ProcessInfo.processInfo.processIdentifier) -> NSRect? {
-    guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-      return nil
+  /// CoreGraphics window bounds use the top-left of the primary display
+  /// (AppKit origin `(0, 0)`) as `(0, 0)`. Never use `screens.map(\.maxY).max()`,
+  /// which shifts coordinates whenever a secondary display sits above the primary.
+  static func primaryDisplayHeight(screens: [NSRect]) -> CGFloat {
+    if let primary = screens.first(where: { abs($0.origin.x) < 0.5 && abs($0.origin.y) < 0.5 }) {
+      return primary.height
     }
-    let primaryMaxY = NSScreen.screens.map(\.frame.maxY).max() ?? 0
-    var frontOwner: pid_t?
-    var best: NSRect?
-    var bestArea: CGFloat = 0
+    return screens.first?.height ?? 0
+  }
+
+  static func appKitRect(_ bounds: CGRect, primaryHeight: CGFloat) -> NSRect {
+    NSRect(
+      x: bounds.origin.x,
+      y: primaryHeight - bounds.origin.y - bounds.height,
+      width: bounds.width,
+      height: bounds.height
+    )
+  }
+
+  static func appKitRect(_ bounds: CGRect, screens: [NSRect]) -> NSRect {
+    appKitRect(bounds, primaryHeight: primaryDisplayHeight(screens: screens))
+  }
+
+  /// All layer-0 normal windows of the frontmost app that is not this process
+  /// (preferring `NSWorkspace.shared.frontmostApplication?.processIdentifier`),
+  /// ordered front-to-back in AppKit screen coordinates.
+  static func frontmostForeignWindowFrames(
+    excludingPID pid: pid_t = ProcessInfo.processInfo.processIdentifier
+  ) -> [NSRect] {
+    guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+      return []
+    }
+    let screens = NSScreen.screens.map(\.frame)
+    let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    return foreignWindowFrames(
+      from: info,
+      screens: screens,
+      frontmostPID: frontPID,
+      excludingPID: pid
+    )
+  }
+
+  static func foreignWindowFrames(
+    from info: [[String: Any]],
+    screens: [NSRect],
+    frontmostPID: pid_t?,
+    excludingPID pid: pid_t
+  ) -> [NSRect] {
+    let primaryHeight = primaryDisplayHeight(screens: screens)
+    var byOwner: [pid_t: [NSRect]] = [:]
+    var firstForeignOwner: pid_t?
     for window in info {
       let owner = pidValue(window[kCGWindowOwnerPID as String])
       if owner == 0 || owner == pid { continue }
@@ -100,24 +140,32 @@ enum ParetlyCaretRect {
             let bounds = cgRect(raw) else {
         continue
       }
-      let frame = appKitRect(bounds, primaryMaxY: primaryMaxY)
-      let area = frame.width * frame.height
-      if area < 80 * 80 { continue }
-      if frontOwner == nil {
-        frontOwner = owner
+      let frame = appKitRect(bounds, primaryHeight: primaryHeight)
+      guard frame.width > 40, frame.height > 40, frame.width * frame.height >= 80 * 80 else {
+        continue
       }
-      guard let front = frontOwner, front == owner else { continue }
-      if area > bestArea {
-        bestArea = area
-        best = frame
+      if firstForeignOwner == nil {
+        firstForeignOwner = owner
       }
+      byOwner[owner, default: []].append(frame)
     }
-    return best
+    if let frontPID = frontmostPID, frontPID != 0, frontPID != pid,
+       let frames = byOwner[frontPID], !frames.isEmpty {
+      return frames
+    }
+    if let fallbackOwner = firstForeignOwner, let frames = byOwner[fallbackOwner] {
+      return frames
+    }
+    return []
+  }
+
+  static func frontmostForeignWindowFrame(excludingPID pid: pid_t = ProcessInfo.processInfo.processIdentifier) -> NSRect? {
+    frontmostForeignWindowFrames(excludingPID: pid).first
   }
 
   static func typingScreen(screens: [NSRect], mouse: NSPoint, clientWindows: [NSRect]) -> NSRect? {
     let windows = clientWindows.filter { $0.width > 40 && $0.height > 40 }
-    if let window = windows.max(by: { $0.width * $0.height < $1.width * $1.height }),
+    if let window = windows.first(where: { candidate in screens.contains { $0.intersects(candidate) } }),
        let screen = screens.first(where: { $0.intersects(window) }) {
       return screen
     }
@@ -127,16 +175,39 @@ enum ParetlyCaretRect {
     return nil
   }
 
+  private static func canReuseLastValid(
+    _ lastValid: NSRect,
+    screens: [NSRect],
+    mouse: NSPoint,
+    clientWindows: [NSRect]
+  ) -> Bool {
+    guard isUsable(lastValid, screens: screens, clientWindows: clientWindows) else {
+      return false
+    }
+    let typing = typingScreen(screens: screens, mouse: mouse, clientWindows: clientWindows)
+    if let typing, !typing.intersects(lastValid) {
+      return false
+    }
+    let windows = clientWindows.filter { $0.width > 40 && $0.height > 40 }
+    if windows.count > 1, let front = windows.first,
+       front.insetBy(dx: -30, dy: -30).contains(mouse),
+       !front.insetBy(dx: -64, dy: -80).intersects(lastValid) {
+      return false
+    }
+    return true
+  }
+
   private static func fallback(screens: [NSRect], mouse: NSPoint, clientWindows: [NSRect]) -> NSRect {
     guard let screen = typingScreen(screens: screens, mouse: mouse, clientWindows: clientWindows) ?? screens.first else {
       return NSRect(x: 200, y: 200, width: 1, height: 18)
     }
     let windows = clientWindows.filter { screen.intersects($0) && $0.width > 40 && $0.height > 40 }
-    if let window = windows.max(by: { $0.width * $0.height < $1.width * $1.height }) {
+    if screen.contains(mouse),
+       windows.contains(where: { screen.intersection($0).insetBy(dx: -30, dy: -30).contains(mouse) }) {
+      return NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
+    }
+    if let window = windows.first {
       let visible = screen.intersection(window)
-      if screen.contains(mouse), visible.insetBy(dx: -30, dy: -30).contains(mouse) {
-        return NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
-      }
       let x = min(max(visible.midX, screen.minX + 8), max(screen.minX + 8, screen.maxX - 8))
       let y = min(max(visible.maxY - 48, screen.minY + 48), max(screen.minY + 48, screen.maxY - 24))
       return NSRect(x: x, y: y, width: 1, height: 18)
@@ -145,15 +216,6 @@ enum ParetlyCaretRect {
       return NSRect(x: mouse.x, y: mouse.y, width: 1, height: 18)
     }
     return NSRect(x: screen.midX, y: screen.midY, width: 1, height: 18)
-  }
-
-  private static func appKitRect(_ bounds: CGRect, primaryMaxY: CGFloat) -> NSRect {
-    NSRect(
-      x: bounds.origin.x,
-      y: primaryMaxY - bounds.origin.y - bounds.height,
-      width: bounds.width,
-      height: bounds.height
-    )
   }
 
   private static func cgRect(_ raw: [String: Any]) -> CGRect? {
