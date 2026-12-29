@@ -1345,6 +1345,221 @@ final class ParetlyCaretRectTests: XCTestCase {
     }
   }
 
+  func testCrossDisplayToleranceNeverBleedsOntoPrimaryScreenAtSeam() {
+    let screens = [primary, secondary] // primary: 0..<800, secondary: 800..<2240
+    let frontWindow = NSRect(x: 800, y: 80, width: 1100, height: 720)
+    let previousCaret = NSRect(x: 1100, y: 420, width: 1, height: 18)
+    let mouse = NSPoint(x: 1150, y: 310)
+
+    let panel = SquirrelPanel(position: previousCaret)
+    defer { panel.orderOut(nil) }
+    panel.screenFramesForTesting = screens
+    let config = RoundedBubbleConfig()
+    panel.load(config: config, forDarkMode: false)
+    panel.load(config: config, forDarkMode: true)
+
+    for badX: CGFloat in [735, 736, 760, 799] {
+      let badCaret = NSRect(x: badX, y: 240, width: 1, height: 18)
+      XCTAssertFalse(
+        ParetlyCaretRect.isUsable(badCaret, screens: screens, clientWindows: [frontWindow]),
+        "Caret at x=\(badX) on primary screen must be rejected when frontWindow sits entirely on secondary"
+      )
+
+      let reused = ParetlyCaretRect.resolve(
+        client: badCaret,
+        screens: screens,
+        lastValid: previousCaret,
+        mouse: mouse,
+        clientWindows: [frontWindow]
+      )
+      XCTAssertEqual(reused.rect, previousCaret, "x=\(badX) must fall back to previousCaret on secondary")
+      XCTAssertEqual(reused.lastValid, previousCaret, "x=\(badX) must not overwrite valid cached caret")
+
+      panel.position = reused.rect
+      panel.update(
+        preedit: "ni",
+        selRange: NSRange(location: 0, length: 2),
+        caretPos: 2,
+        candidates: ["你", "好"],
+        comments: ["", ""],
+        labels: ["1", "2"],
+        highlighted: 0,
+        page: 0,
+        lastPage: true,
+        update: true
+      )
+      XCTAssertTrue(
+        secondary.contains(panel.frame),
+        "Panel frame \(panel.frame) for x=\(badX) (cached caret fallback) must lie strictly inside secondary"
+      )
+      XCTAssertFalse(primary.intersects(panel.frame))
+
+      let pointerFallback = ParetlyCaretRect.resolve(
+        client: badCaret,
+        screens: screens,
+        lastValid: nil,
+        mouse: mouse,
+        clientWindows: [frontWindow]
+      )
+      XCTAssertEqual(pointerFallback.rect.origin.x, mouse.x, accuracy: 0.1, "x=\(badX) mouse fallback")
+      XCTAssertEqual(pointerFallback.rect.origin.y, mouse.y, accuracy: 0.1, "x=\(badX) mouse fallback")
+      XCTAssertNil(pointerFallback.lastValid)
+
+      panel.position = pointerFallback.rect
+      panel.update(
+        preedit: "ni",
+        selRange: NSRange(location: 0, length: 2),
+        caretPos: 2,
+        candidates: ["你", "好"],
+        comments: ["", ""],
+        labels: ["1", "2"],
+        highlighted: 0,
+        page: 0,
+        lastPage: true,
+        update: true
+      )
+      XCTAssertTrue(
+        secondary.contains(panel.frame),
+        "Panel frame \(panel.frame) for x=\(badX) (mouse fallback) must lie strictly inside secondary"
+      )
+      XCTAssertFalse(primary.intersects(panel.frame))
+    }
+
+    // x = 800 sits on secondary and must be accepted normally.
+    let acceptedCaret = NSRect(x: 800, y: 240, width: 1, height: 18)
+    XCTAssertTrue(ParetlyCaretRect.isUsable(acceptedCaret, screens: screens, clientWindows: [frontWindow]))
+    let accepted = ParetlyCaretRect.resolve(
+      client: acceptedCaret,
+      screens: screens,
+      lastValid: previousCaret,
+      mouse: mouse,
+      clientWindows: [frontWindow]
+    )
+    XCTAssertEqual(accepted.rect, acceptedCaret)
+    XCTAssertEqual(accepted.lastValid, acceptedCaret)
+
+    panel.position = accepted.rect
+    panel.update(
+      preedit: "ni",
+      selRange: NSRange(location: 0, length: 2),
+      caretPos: 2,
+      candidates: ["你", "好"],
+      comments: ["", ""],
+      labels: ["1", "2"],
+      highlighted: 0,
+      page: 0,
+      lastPage: true,
+      update: true
+    )
+    XCTAssertTrue(secondary.contains(panel.frame))
+    XCTAssertFalse(primary.intersects(panel.frame))
+
+    // Same-screen window edge tolerance (-64, -80) remains intact when the caret stays on secondary.
+    let sameScreenCaret = NSRect(x: 860, y: 240, width: 1, height: 18)
+    XCTAssertTrue(ParetlyCaretRect.isUsable(sameScreenCaret, screens: screens, clientWindows: [typora]))
+  }
+
+  func testStackedDisplayCrossBoundaryCaretBelowUpperScreenIsRejected() {
+    let primaryBottom = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let secondaryAbove = NSRect(x: 0, y: 900, width: 1440, height: 900)
+    let screens = [primaryBottom, secondaryAbove]
+    let upperWindow = NSRect(x: 120, y: 900, width: 1000, height: 760)
+    let previousCaret = NSRect(x: 420, y: 1260, width: 1, height: 18)
+    let mouse = NSPoint(x: 480, y: 1200)
+
+    let panel = SquirrelPanel(position: previousCaret)
+    defer { panel.orderOut(nil) }
+    panel.screenFramesForTesting = screens
+    let config = RoundedBubbleConfig()
+    panel.load(config: config, forDarkMode: false)
+    panel.load(config: config, forDarkMode: true)
+
+    // y = 850 is 50pt below secondaryAbove.minY (within the 80pt vertical window inset), plus y = 820 and 899.
+    for badY: CGFloat in [820, 850, 899] {
+      let misplaced = NSRect(x: 420, y: badY, width: 1, height: 18)
+      XCTAssertFalse(
+        ParetlyCaretRect.isUsable(misplaced, screens: screens, clientWindows: [upperWindow]),
+        "Caret at y=\(badY) on primaryBottom must be rejected when upperWindow is strictly on secondaryAbove"
+      )
+
+      let resolved = ParetlyCaretRect.resolve(
+        client: misplaced,
+        screens: screens,
+        lastValid: previousCaret,
+        mouse: mouse,
+        clientWindows: [upperWindow]
+      )
+      XCTAssertEqual(resolved.rect, previousCaret, "y=\(badY)")
+      XCTAssertEqual(resolved.lastValid, previousCaret, "y=\(badY)")
+
+      panel.position = resolved.rect
+      panel.update(
+        preedit: "ni",
+        selRange: NSRange(location: 0, length: 2),
+        caretPos: 2,
+        candidates: ["你", "好"],
+        comments: ["", ""],
+        labels: ["1", "2"],
+        highlighted: 0,
+        page: 0,
+        lastPage: true,
+        update: true
+      )
+      XCTAssertTrue(
+        secondaryAbove.contains(panel.frame),
+        "Panel frame \(panel.frame) for y=\(badY) must remain strictly on secondaryAbove"
+      )
+      XCTAssertFalse(primaryBottom.intersects(panel.frame))
+    }
+
+    let upperEdgeCaret = NSRect(x: 420, y: 900, width: 1, height: 18)
+    XCTAssertTrue(ParetlyCaretRect.isUsable(upperEdgeCaret, screens: screens, clientWindows: [upperWindow]))
+  }
+
+  func testWindowGenuinelySpanningTwoDisplaysAcceptsCaretsOnBothScreens() {
+    let tertiary = NSRect(x: 2240, y: 0, width: 1440, height: 900)
+    let horizontalScreens = [primary, secondary, tertiary]
+    // Spans primary (520..<800) and secondary (800..<2240), touching tertiary at x = 2240 with 0 area.
+    let horizontalSpan = NSRect(x: 520, y: 80, width: 1720, height: 720)
+
+    for validX: CGFloat in [480, 640, 799, 800, 1400] {
+      let caret = NSRect(x: validX, y: 360, width: 1, height: 18)
+      XCTAssertTrue(
+        ParetlyCaretRect.isUsable(caret, screens: horizontalScreens, clientWindows: [horizontalSpan]),
+        "Caret at x=\(validX) on an occupied screen of a cross-display window must remain usable"
+      )
+      let resolved = ParetlyCaretRect.resolve(
+        client: caret,
+        screens: horizontalScreens,
+        lastValid: nil,
+        mouse: NSPoint(x: 900, y: 360),
+        clientWindows: [horizontalSpan]
+      )
+      XCTAssertEqual(resolved.rect, caret)
+      XCTAssertEqual(resolved.lastValid, caret)
+    }
+
+    // Tertiary has zero-area overlap with horizontalSpan, so tolerance must still not cross onto tertiary.
+    let tertiaryBleed = NSRect(x: 2260, y: 360, width: 1, height: 18)
+    XCTAssertFalse(
+      ParetlyCaretRect.isUsable(tertiaryBleed, screens: horizontalScreens, clientWindows: [horizontalSpan])
+    )
+
+    // Vertically spanning window across stacked displays accepts carets on both displays.
+    let primaryBottom = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let secondaryAbove = NSRect(x: 0, y: 900, width: 1440, height: 900)
+    let stackedScreens = [primaryBottom, secondaryAbove]
+    let verticalSpan = NSRect(x: 160, y: 720, width: 960, height: 560)
+
+    for validY: CGFloat in [800, 899, 900, 1120] {
+      let caret = NSRect(x: 420, y: validY, width: 1, height: 18)
+      XCTAssertTrue(
+        ParetlyCaretRect.isUsable(caret, screens: stackedScreens, clientWindows: [verticalSpan]),
+        "Caret at y=\(validY) on an occupied screen of a vertically spanning window must remain usable"
+      )
+    }
+  }
+
   func testZeroCaretStillShowsThePanelOnAScreen() {
     let panel = SquirrelPanel(position: .zero)
     defer { panel.orderOut(nil) }

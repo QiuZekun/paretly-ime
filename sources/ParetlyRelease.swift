@@ -247,11 +247,11 @@ enum ParetlyReleaseCatalog {
     return .available(newest)
   }
 
-  /// 404 and GitHub's `{"message":"Not Found"}` body mean there is no published
-  /// release (`/releases/latest` returns that before the first release). An
-  /// empty list is a catalog the caller turns into `nothingPublished`.
+  /// 404 and a statusless GitHub `{"message":"Not Found"}` body mean there is no
+  /// published release (`/releases/latest` returns that before the first release).
+  /// Non-404 HTTP error statuses still report `.failed(.http(...))`.
   static func interpret(statusCode: Int?, data: Data?, transportError: String?, includeBetas: Bool = false) -> ParetlyReleaseFetch {
-    if statusCode == 404 || githubMessage(in: data) == "Not Found" {
+    if statusCode == 404 || (statusCode == nil && githubMessage(in: data) == "Not Found") {
       return .noPublishedRelease
     }
     if let transportError {

@@ -359,6 +359,20 @@ final class ParetlyReleaseTests: XCTestCase {
     )
   }
 
+  func testNon404StatusWithNotFoundBodyReportsHttpFailure() {
+    let notFoundBody = #"{"message":"Not Found"}"#.data(using: .utf8)!
+    let current = ParetlyVersion.parse("0.1.0")!
+    let fetch503 = ParetlyReleaseCatalog.interpret(statusCode: 503, data: notFoundBody, transportError: nil)
+    XCTAssertEqual(fetch503, .failed(.http(status: 503, message: "Not Found")))
+    XCTAssertEqual(
+      ParetlyReleaseCatalog.outcome(fetch: fetch503, current: current, skipped: nil, manual: false),
+      .failed(.http(status: 503, message: "Not Found"))
+    )
+
+    let fetch500 = ParetlyReleaseCatalog.interpret(statusCode: 500, data: notFoundBody, transportError: nil)
+    XCTAssertEqual(fetch500, .failed(.http(status: 500, message: "Not Found")))
+  }
+
   func testManualCheckStillOffersASkippedVersion() {
     let current = ParetlyVersion.parse("0.1.0")!
     let release = sampleRelease("1.2.0")
