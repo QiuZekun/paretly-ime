@@ -95,9 +95,8 @@ final class SquirrelPanel: NSPanel {
   /// Settings window the try-field last attached. Ordering the panel front
   /// can drop `parent` while that field is still the client.
   private weak var anchorWindow: NSWindow?
-  /// Last caret that actually intersected a screen. Electron often reports
-  /// a zero rect on the next key; this is where the panel stays.
-  private var lastValidCaret: NSRect?
+  /// Hiding between compositions in the same window preserves this caret.
+  private var lastValidCaret: ParetlyCaretCache?
 
   init(position: NSRect) {
     self.position = position
@@ -342,17 +341,21 @@ final class SquirrelPanel: NSPanel {
     }
   }
 
-  /// Place the panel for a client caret. A zero, NaN, or off-window rect
-  /// keeps the last good caret on this screen, or the pointer / front window.
+  func clearCaretCache() {
+    lastValidCaret = nil
+  }
+
+  /// A zero, NaN, or off-window rect can reuse the same window's last caret.
   func adoptClientRect(_ client: NSRect) {
-    var windows: [NSRect] = []
+    var windows: [ParetlyClientWindow] = []
     if let key = NSApp.keyWindow, key !== self {
-      let frame = key.frame
-      if frame.width > 40, frame.height > 40 {
-        windows.append(frame)
-      }
+      windows.append(ParetlyClientWindow(
+        windowID: key.windowNumber,
+        ownerPID: ProcessInfo.processInfo.processIdentifier,
+        frame: key.frame
+      ))
     }
-    windows.append(contentsOf: ParetlyCaretRect.frontmostForeignWindowFrames())
+    windows.append(contentsOf: ParetlyCaretRect.frontmostForeignWindows())
     let resolved = ParetlyCaretRect.resolve(
       client: client,
       screens: NSScreen.screens.map(\.frame),
