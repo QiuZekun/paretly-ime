@@ -42,9 +42,53 @@ enum ParetlyCaretRect {
     if windows.isEmpty {
       return true
     }
-    return windows.contains { window in
-      window.insetBy(dx: -64, dy: -80).intersects(rect)
+    guard let caretDisplay = caretScreen(for: rect, in: screens) else {
+      return false
     }
+    return windows.contains { window in
+      guard window.insetBy(dx: -64, dy: -80).intersects(rect) else {
+        return false
+      }
+      let piece = caretDisplay.intersection(window)
+      return !piece.isNull && piece.width > 0 && piece.height > 0
+    }
+  }
+
+  /// Resolves the display that owns `rect` using the same priority order as
+  /// `SquirrelPanel.screenFrame(for:in:)`:
+  /// 1. Prefer a screen that strictly contains `rect.origin`.
+  /// 2. Otherwise pick the screen with the largest positive intersection area.
+  /// 3. Fall back to a 2pt border match when touching an outer screen edge.
+  static func caretScreen(for rect: NSRect, in screens: [NSRect]) -> NSRect? {
+    guard rect.origin.x.isFinite, rect.origin.y.isFinite else {
+      return nil
+    }
+    if let exact = screens.first(where: { $0.contains(rect.origin) }) {
+      return exact
+    }
+    let probe = normalized(rect)
+    var bestScreen: NSRect?
+    var bestArea: CGFloat = 0
+    for screen in screens {
+      let piece = screen.intersection(probe)
+      guard !piece.isNull else { continue }
+      let area = piece.width * piece.height
+      if area > bestArea {
+        bestArea = area
+        bestScreen = screen
+      }
+    }
+    if let bestScreen {
+      return bestScreen
+    }
+    let nearMatches = screens.filter { $0.insetBy(dx: -2, dy: -2).contains(rect.origin) }
+    if let axisMatch = nearMatches.first(where: {
+      ($0.minX <= rect.origin.x && rect.origin.x < $0.maxX)
+        || ($0.minY <= rect.origin.y && rect.origin.y < $0.maxY)
+    }) {
+      return axisMatch
+    }
+    return nearMatches.first
   }
 
   static func normalized(_ rect: NSRect) -> NSRect {
