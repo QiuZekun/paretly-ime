@@ -1560,6 +1560,408 @@ final class ParetlyCaretRectTests: XCTestCase {
     }
   }
 
+  func testHorizontalSpanningWindowKeepsCaretAndPanelOnSmallerOverlapScreen() {
+    let screens = [primary, secondary] // primary: 0..<800, secondary: 800..<2240
+    // Spans primary (280x720) and secondary (1440x720); secondary has larger overlap area.
+    let frontWindow = NSRect(x: 520, y: 80, width: 1720, height: 720)
+    let firstCaret = NSRect(x: 640, y: 360, width: 1, height: 18)
+    let mouse = NSPoint(x: 650, y: 370)
+    let badSecondKeyCarets: [NSRect] = [
+      .zero,
+      NSRect(x: CGFloat.nan, y: 360, width: 1, height: 18),
+      NSRect(x: 640, y: CGFloat.nan, width: 1, height: 18),
+      NSRect(x: 5000, y: 5000, width: 1, height: 18),
+      NSRect(x: 40, y: 360, width: 1, height: 18)
+    ]
+
+    XCTAssertEqual(ParetlyCaretRect.bestScreen(for: frontWindow, in: screens), secondary)
+
+    // 1. Direct ParetlyCaretRect.resolve consecutive two-key typing on primary's smaller overlap area.
+    let key1 = ParetlyCaretRect.resolve(
+      client: firstCaret,
+      screens: screens,
+      lastValid: nil,
+      mouse: mouse,
+      clientWindows: [frontWindow]
+    )
+    XCTAssertEqual(key1.rect, firstCaret)
+    XCTAssertEqual(key1.lastValid, firstCaret)
+
+    for badCaret in badSecondKeyCarets {
+      let key2 = ParetlyCaretRect.resolve(
+        client: badCaret,
+        screens: screens,
+        lastValid: key1.lastValid,
+        mouse: mouse,
+        clientWindows: [frontWindow]
+      )
+      XCTAssertEqual(key2.rect, firstCaret, "Bad second-key caret \(badCaret) must reuse primary caret")
+      XCTAssertEqual(key2.lastValid, firstCaret, "Bad second-key caret \(badCaret) must retain lastValid")
+      XCTAssertTrue(primary.contains(key2.rect.origin))
+      XCTAssertFalse(secondary.contains(key2.rect.origin))
+    }
+
+    // Direct resolve without cached lastValid when mouse is at (650, 370) inside frontWindow on primary.
+    let uncached = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: nil,
+      mouse: mouse,
+      clientWindows: [frontWindow]
+    )
+    XCTAssertEqual(uncached.rect, NSRect(x: 650, y: 370, width: 1, height: 18))
+    XCTAssertNil(uncached.lastValid)
+    XCTAssertTrue(primary.contains(uncached.rect.origin))
+    XCTAssertFalse(secondary.contains(uncached.rect.origin))
+
+    // 2. Real SquirrelPanel offscreen adoptClientRect consecutive two-key rendering.
+    let panel = SquirrelPanel(position: .zero)
+    defer { panel.orderOut(nil) }
+    panel.screenFramesForTesting = screens
+    let config = RoundedBubbleConfig()
+    panel.load(config: config, forDarkMode: false)
+    panel.load(config: config, forDarkMode: true)
+
+    ParetlyCaretRect.withEnvironmentForTesting(
+      screens: screens,
+      mouse: mouse,
+      clientWindows: [frontWindow]
+    ) {
+      panel.adoptClientRect(firstCaret)
+      panel.update(
+        preedit: "n",
+        selRange: NSRange(location: 0, length: 1),
+        caretPos: 1,
+        candidates: ["你", "呢"],
+        comments: ["", ""],
+        labels: ["1", "2"],
+        highlighted: 0,
+        page: 0,
+        lastPage: true,
+        update: true
+      )
+      XCTAssertEqual(panel.position, firstCaret)
+      XCTAssertTrue(
+        primary.contains(panel.frame),
+        "Key 1 panel frame \(panel.frame) must stay strictly on primary \(primary)"
+      )
+      XCTAssertFalse(secondary.intersects(panel.frame))
+
+      for badCaret in badSecondKeyCarets {
+        panel.adoptClientRect(badCaret)
+        panel.update(
+          preedit: "ni",
+          selRange: NSRange(location: 0, length: 2),
+          caretPos: 2,
+          candidates: ["你", "好"],
+          comments: ["", ""],
+          labels: ["1", "2"],
+          highlighted: 0,
+          page: 0,
+          lastPage: true,
+          update: true
+        )
+        XCTAssertEqual(panel.position, firstCaret, "adoptClientRect(\(badCaret)) must keep (640, 360)")
+        XCTAssertTrue(
+          primary.contains(panel.frame),
+          "Key 2 panel frame \(panel.frame) for \(badCaret) must stay strictly on primary \(primary)"
+        )
+        XCTAssertFalse(
+          secondary.intersects(panel.frame),
+          "Key 2 panel frame \(panel.frame) for \(badCaret) must never jump onto secondary \(secondary)"
+        )
+      }
+    }
+
+    // Fresh SquirrelPanel (no cached lastValidCaret) receiving .zero with mouse at (650, 370).
+    let uncachedPanel = SquirrelPanel(position: .zero)
+    defer { uncachedPanel.orderOut(nil) }
+    uncachedPanel.screenFramesForTesting = screens
+    uncachedPanel.load(config: config, forDarkMode: false)
+    uncachedPanel.load(config: config, forDarkMode: true)
+
+    ParetlyCaretRect.withEnvironmentForTesting(
+      screens: screens,
+      mouse: mouse,
+      clientWindows: [frontWindow]
+    ) {
+      uncachedPanel.adoptClientRect(.zero)
+      uncachedPanel.update(
+        preedit: "ni",
+        selRange: NSRange(location: 0, length: 2),
+        caretPos: 2,
+        candidates: ["你", "好"],
+        comments: ["", ""],
+        labels: ["1", "2"],
+        highlighted: 0,
+        page: 0,
+        lastPage: true,
+        update: true
+      )
+      XCTAssertEqual(uncachedPanel.position, NSRect(x: 650, y: 370, width: 1, height: 18))
+      XCTAssertTrue(
+        primary.contains(uncachedPanel.frame),
+        "Uncached mouse fallback panel frame \(uncachedPanel.frame) must stay strictly on primary \(primary)"
+      )
+      XCTAssertFalse(secondary.intersects(uncachedPanel.frame))
+    }
+  }
+
+  func testVerticalSpanningWindowKeepsCaretAndPanelOnSmallerLowerScreen() {
+    let lowerScreen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let upperScreen = NSRect(x: 0, y: 900, width: 1440, height: 900)
+    let screens = [lowerScreen, upperScreen]
+    // Spans lowerScreen (y: 680..<900 -> 1000x220) and upperScreen (y: 900..<1500 -> 1000x600).
+    let frontWindow = NSRect(x: 160, y: 680, width: 1000, height: 820)
+    let firstCaret = NSRect(x: 420, y: 780, width: 1, height: 18)
+    let mouse = NSPoint(x: 440, y: 790)
+    let badSecondKeyCarets: [NSRect] = [
+      .zero,
+      NSRect(x: 420, y: CGFloat.nan, width: 1, height: 18),
+      NSRect(x: CGFloat.nan, y: CGFloat.nan, width: 1, height: 18),
+      NSRect(x: 420, y: -600, width: 1, height: 18),
+      NSRect(x: 420, y: 200, width: 1, height: 18)
+    ]
+
+    XCTAssertEqual(ParetlyCaretRect.bestScreen(for: frontWindow, in: screens), upperScreen)
+
+    // 1. Direct ParetlyCaretRect.resolve consecutive two-key typing on lowerScreen's smaller overlap area.
+    let key1 = ParetlyCaretRect.resolve(
+      client: firstCaret,
+      screens: screens,
+      lastValid: nil,
+      mouse: mouse,
+      clientWindows: [frontWindow]
+    )
+    XCTAssertEqual(key1.rect, firstCaret)
+    XCTAssertEqual(key1.lastValid, firstCaret)
+
+    for badCaret in badSecondKeyCarets {
+      let key2 = ParetlyCaretRect.resolve(
+        client: badCaret,
+        screens: screens,
+        lastValid: key1.lastValid,
+        mouse: mouse,
+        clientWindows: [frontWindow]
+      )
+      XCTAssertEqual(key2.rect, firstCaret, "Bad second-key caret \(badCaret) must reuse lowerScreen caret")
+      XCTAssertEqual(key2.lastValid, firstCaret)
+      XCTAssertTrue(lowerScreen.contains(key2.rect.origin))
+      XCTAssertFalse(upperScreen.contains(key2.rect.origin))
+    }
+
+    let uncached = ParetlyCaretRect.resolve(
+      client: .zero,
+      screens: screens,
+      lastValid: nil,
+      mouse: mouse,
+      clientWindows: [frontWindow]
+    )
+    XCTAssertEqual(uncached.rect, NSRect(x: 440, y: 790, width: 1, height: 18))
+    XCTAssertNil(uncached.lastValid)
+    XCTAssertTrue(lowerScreen.contains(uncached.rect.origin))
+    XCTAssertFalse(upperScreen.contains(uncached.rect.origin))
+
+    // 2. Real SquirrelPanel offscreen adoptClientRect consecutive two-key rendering.
+    let panel = SquirrelPanel(position: .zero)
+    defer { panel.orderOut(nil) }
+    panel.screenFramesForTesting = screens
+    let config = RoundedBubbleConfig()
+    panel.load(config: config, forDarkMode: false)
+    panel.load(config: config, forDarkMode: true)
+
+    ParetlyCaretRect.withEnvironmentForTesting(
+      screens: screens,
+      mouse: mouse,
+      clientWindows: [frontWindow]
+    ) {
+      panel.adoptClientRect(firstCaret)
+      panel.update(
+        preedit: "n",
+        selRange: NSRange(location: 0, length: 1),
+        caretPos: 1,
+        candidates: ["你", "呢"],
+        comments: ["", ""],
+        labels: ["1", "2"],
+        highlighted: 0,
+        page: 0,
+        lastPage: true,
+        update: true
+      )
+      XCTAssertEqual(panel.position, firstCaret)
+      XCTAssertTrue(
+        lowerScreen.contains(panel.frame),
+        "Key 1 panel frame \(panel.frame) must stay strictly on lowerScreen \(lowerScreen)"
+      )
+      XCTAssertFalse(upperScreen.intersects(panel.frame))
+
+      for badCaret in badSecondKeyCarets {
+        panel.adoptClientRect(badCaret)
+        panel.update(
+          preedit: "ni",
+          selRange: NSRange(location: 0, length: 2),
+          caretPos: 2,
+          candidates: ["你", "好"],
+          comments: ["", ""],
+          labels: ["1", "2"],
+          highlighted: 0,
+          page: 0,
+          lastPage: true,
+          update: true
+        )
+        XCTAssertEqual(panel.position, firstCaret, "adoptClientRect(\(badCaret)) must keep lowerScreen caret")
+        XCTAssertTrue(
+          lowerScreen.contains(panel.frame),
+          "Key 2 panel frame \(panel.frame) for \(badCaret) must stay strictly on lowerScreen \(lowerScreen)"
+        )
+        XCTAssertFalse(
+          upperScreen.intersects(panel.frame),
+          "Key 2 panel frame \(panel.frame) for \(badCaret) must never jump onto upperScreen \(upperScreen)"
+        )
+      }
+    }
+
+    // Fresh SquirrelPanel without cache when mouse is inside frontWindow on lowerScreen.
+    let uncachedPanel = SquirrelPanel(position: .zero)
+    defer { uncachedPanel.orderOut(nil) }
+    uncachedPanel.screenFramesForTesting = screens
+    uncachedPanel.load(config: config, forDarkMode: false)
+    uncachedPanel.load(config: config, forDarkMode: true)
+
+    ParetlyCaretRect.withEnvironmentForTesting(
+      screens: screens,
+      mouse: mouse,
+      clientWindows: [frontWindow]
+    ) {
+      uncachedPanel.adoptClientRect(.zero)
+      uncachedPanel.update(
+        preedit: "ni",
+        selRange: NSRange(location: 0, length: 2),
+        caretPos: 2,
+        candidates: ["你", "好"],
+        comments: ["", ""],
+        labels: ["1", "2"],
+        highlighted: 0,
+        page: 0,
+        lastPage: true,
+        update: true
+      )
+      XCTAssertEqual(uncachedPanel.position, NSRect(x: 440, y: 790, width: 1, height: 18))
+      XCTAssertTrue(
+        lowerScreen.contains(uncachedPanel.frame),
+        "Uncached mouse fallback panel frame \(uncachedPanel.frame) must stay strictly on lowerScreen \(lowerScreen)"
+      )
+      XCTAssertFalse(upperScreen.intersects(uncachedPanel.frame))
+    }
+  }
+
+  func testSpanningWindowWithoutCacheFallsBackToLargestOverlapScreenWhenMouseIsOutsideWindow() {
+    let config = RoundedBubbleConfig()
+
+    // Horizontal spanning window: mouse outside window (even on primary) falls back to secondary (largest overlap).
+    let horizontalScreens = [primary, secondary]
+    let horizontalWindow = NSRect(x: 520, y: 80, width: 1720, height: 720)
+    for outsideMouse in [
+      NSPoint(x: 200, y: 370),
+      NSPoint(x: 1200, y: 40),
+      NSPoint(x: -100, y: -100)
+    ] {
+      let resolved = ParetlyCaretRect.resolve(
+        client: .zero,
+        screens: horizontalScreens,
+        lastValid: nil,
+        mouse: outsideMouse,
+        clientWindows: [horizontalWindow]
+      )
+      XCTAssertNil(resolved.lastValid)
+      XCTAssertTrue(
+        secondary.contains(resolved.rect.origin),
+        "Outside mouse \(outsideMouse) must fall back to largest-overlap secondary screen, got \(resolved.rect)"
+      )
+      XCTAssertTrue(horizontalWindow.contains(resolved.rect.origin))
+      XCTAssertFalse(primary.contains(resolved.rect.origin))
+
+      let panel = SquirrelPanel(position: .zero)
+      defer { panel.orderOut(nil) }
+      panel.screenFramesForTesting = horizontalScreens
+      panel.load(config: config, forDarkMode: false)
+      panel.load(config: config, forDarkMode: true)
+      ParetlyCaretRect.withEnvironmentForTesting(
+        screens: horizontalScreens,
+        mouse: outsideMouse,
+        clientWindows: [horizontalWindow]
+      ) {
+        panel.adoptClientRect(.zero)
+        panel.update(
+          preedit: "ni",
+          selRange: NSRange(location: 0, length: 2),
+          caretPos: 2,
+          candidates: ["你", "好"],
+          comments: ["", ""],
+          labels: ["1", "2"],
+          highlighted: 0,
+          page: 0,
+          lastPage: true,
+          update: true
+        )
+        XCTAssertTrue(secondary.contains(panel.frame), "Outside mouse \(outsideMouse): \(panel.frame)")
+        XCTAssertFalse(primary.intersects(panel.frame))
+      }
+    }
+
+    // Vertical spanning window: mouse outside window (even on lowerScreen) falls back to upperScreen (largest overlap).
+    let lowerScreen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let upperScreen = NSRect(x: 0, y: 900, width: 1440, height: 900)
+    let verticalScreens = [lowerScreen, upperScreen]
+    let verticalWindow = NSRect(x: 160, y: 680, width: 1000, height: 820)
+    for outsideMouse in [
+      NSPoint(x: 440, y: 300),
+      NSPoint(x: 80, y: 1200)
+    ] {
+      let resolved = ParetlyCaretRect.resolve(
+        client: .zero,
+        screens: verticalScreens,
+        lastValid: nil,
+        mouse: outsideMouse,
+        clientWindows: [verticalWindow]
+      )
+      XCTAssertNil(resolved.lastValid)
+      XCTAssertTrue(
+        upperScreen.contains(resolved.rect.origin),
+        "Outside mouse \(outsideMouse) must fall back to largest-overlap upperScreen, got \(resolved.rect)"
+      )
+      XCTAssertTrue(verticalWindow.contains(resolved.rect.origin))
+      XCTAssertFalse(lowerScreen.contains(resolved.rect.origin))
+
+      let panel = SquirrelPanel(position: .zero)
+      defer { panel.orderOut(nil) }
+      panel.screenFramesForTesting = verticalScreens
+      panel.load(config: config, forDarkMode: false)
+      panel.load(config: config, forDarkMode: true)
+      ParetlyCaretRect.withEnvironmentForTesting(
+        screens: verticalScreens,
+        mouse: outsideMouse,
+        clientWindows: [verticalWindow]
+      ) {
+        panel.adoptClientRect(.zero)
+        panel.update(
+          preedit: "ni",
+          selRange: NSRange(location: 0, length: 2),
+          caretPos: 2,
+          candidates: ["你", "好"],
+          comments: ["", ""],
+          labels: ["1", "2"],
+          highlighted: 0,
+          page: 0,
+          lastPage: true,
+          update: true
+        )
+        XCTAssertTrue(upperScreen.contains(panel.frame), "Outside mouse \(outsideMouse): \(panel.frame)")
+        XCTAssertFalse(lowerScreen.intersects(panel.frame))
+      }
+    }
+  }
+
   func testZeroCaretStillShowsThePanelOnAScreen() {
     let panel = SquirrelPanel(position: .zero)
     defer { panel.orderOut(nil) }
