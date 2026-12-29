@@ -12,10 +12,40 @@
 //  NaN, or a rect in window coordinates that never intersects the window.
 //  The candidate panel then sits at the corner of the primary screen or
 //  off it entirely. A usable caret is kept. Anything else uses the last
-//  caret that was on the screen where the user is typing, then the pointer
-//  or the frontmost window on that screen.
+//  caret from the same window, then the pointer or the frontmost window.
 
 import AppKit
+
+struct ParetlyClientWindow: Equatable {
+  let windowID: Int?
+  let ownerPID: pid_t?
+  let frame: NSRect
+}
+
+struct ParetlyCaretCache: Equatable {
+  var rect: NSRect
+  let windowID: Int?
+  let ownerPID: pid_t?
+  let windowFrame: NSRect?
+}
+
+private extension ParetlyCaretCache {
+  init(rect: NSRect, window: ParetlyClientWindow?) {
+    self.init(rect: rect, windowID: window?.windowID, ownerPID: window?.ownerPID, windowFrame: window?.frame)
+  }
+
+  // Overlapping windows can both contain the caret. Allow 1pt of rounding
+  // per component relative to the window at the last real caret update.
+  func matches(_ window: ParetlyClientWindow) -> Bool {
+    guard windowID == window.windowID, ownerPID == window.ownerPID,
+          let previous = windowFrame else { return false }
+    let frame = window.frame
+    return abs(previous.origin.x - frame.origin.x) <= 1
+      && abs(previous.origin.y - frame.origin.y) <= 1
+      && abs(previous.width - frame.width) <= 1
+      && abs(previous.height - frame.height) <= 1
+  }
+}
 
 struct ParetlyCaretResolution: Equatable {
   var rect: NSRect
@@ -26,15 +56,32 @@ enum ParetlyCaretRect {
   struct EnvironmentForTesting {
     var screens: [NSRect]
     var mouse: NSPoint
-    var clientWindows: [NSRect]
+    var clientWindows: [ParetlyClientWindow]
   }
 
   private static var environmentForTesting: EnvironmentForTesting?
+
+  private static func unidentifiedWindows(_ frames: [NSRect]) -> [ParetlyClientWindow] {
+    frames.map { ParetlyClientWindow(windowID: nil, ownerPID: nil, frame: $0) }
+  }
 
   static func withEnvironmentForTesting<T>(
     screens: [NSRect],
     mouse: NSPoint,
     clientWindows: [NSRect],
+    _ body: () throws -> T
+  ) rethrows -> T {
+    try withEnvironmentForTesting(
+      screens: screens, mouse: mouse, clientWindows: unidentifiedWindows(clientWindows), body
+    )
+  }
+
+  // Keep untyped empty window lists on the original NSRect overload.
+  @_disfavoredOverload
+  static func withEnvironmentForTesting<T>(
+    screens: [NSRect],
+    mouse: NSPoint,
+    clientWindows: [ParetlyClientWindow],
     _ body: () throws -> T
   ) rethrows -> T {
     let previous = environmentForTesting
@@ -62,7 +109,7 @@ enum ParetlyCaretRect {
       return !piece.isNull && piece.height >= 1
     }
     guard onScreen else { return false }
-    let windows = clientWindows.filter { $0.width > 40 && $0.height > 40 }
+    let windows = clientWindows.filter(isClientWindow)
     if windows.isEmpty {
       return true
     }
@@ -133,23 +180,37 @@ enum ParetlyCaretRect {
     mouse: NSPoint,
     clientWindows: [NSRect]
   ) -> ParetlyCaretResolution {
+    // A bare rect carries no window history. Legacy callers supply a caret
+    // for the current window. The panel keeps the full cache across calls.
+    let windows = environmentForTesting?.clientWindows ?? unidentifiedWindows(clientWindows)
+    let cache = lastValid.map { ParetlyCaretCache(rect: $0, window: frontClientWindow(in: windows)) }
+    let result = resolve(client: client, screens: screens, lastValid: cache, mouse: mouse, clientWindows: windows)
+    return ParetlyCaretResolution(rect: result.rect, lastValid: result.lastValid?.rect)
+  }
+
+  // Preserve type inference for legacy calls with lastValid: nil and clientWindows: [].
+  @_disfavoredOverload
+  static func resolve(
+    client: NSRect,
+    screens: [NSRect],
+    lastValid: ParetlyCaretCache?,
+    mouse: NSPoint,
+    clientWindows: [ParetlyClientWindow]
+  ) -> (rect: NSRect, lastValid: ParetlyCaretCache?) {
     let screens = environmentForTesting?.screens ?? screens
     let mouse = environmentForTesting?.mouse ?? mouse
     let clientWindows = environmentForTesting?.clientWindows ?? clientWindows
-    let activeWindows = frontClientWindow(in: clientWindows).map { [$0] } ?? []
-    if isUsable(client, screens: screens, clientWindows: activeWindows) {
+    let frontWindow = frontClientWindow(in: clientWindows)
+    let activeFrames = frontWindow.map { [$0.frame] } ?? []
+    if isUsable(client, screens: screens, clientWindows: activeFrames) {
       let caret = normalized(client)
-      return ParetlyCaretResolution(rect: caret, lastValid: caret)
+      return (caret, ParetlyCaretCache(rect: caret, window: frontWindow))
     }
-    if let lastValid, canReuseLastValid(lastValid, screens: screens, mouse: mouse, clientWindows: activeWindows) {
-      let reused = normalized(lastValid)
-      return ParetlyCaretResolution(rect: reused, lastValid: reused)
+    if var lastValid, canReuseLastValid(lastValid, screens: screens, mouse: mouse, frontWindow: frontWindow) {
+      lastValid.rect = normalized(lastValid.rect)
+      return (lastValid.rect, lastValid)
     }
-    let anchor = fallback(screens: screens, mouse: mouse, clientWindows: activeWindows)
-    let retained = lastValid.flatMap { previous in
-      canReuseLastValid(previous, screens: screens, mouse: mouse, clientWindows: activeWindows) ? normalized(previous) : nil
-    }
-    return ParetlyCaretResolution(rect: anchor, lastValid: retained)
+    return (fallback(screens: screens, mouse: mouse, frontWindow: frontWindow?.frame), nil)
   }
 
   /// CoreGraphics window bounds use the top-left of the primary display
@@ -178,9 +239,9 @@ enum ParetlyCaretRect {
   /// All layer-0 normal windows of the frontmost app that is not this process
   /// (preferring `NSWorkspace.shared.frontmostApplication?.processIdentifier`),
   /// ordered front-to-back in AppKit screen coordinates.
-  static func frontmostForeignWindowFrames(
+  static func frontmostForeignWindows(
     excludingPID pid: pid_t = ProcessInfo.processInfo.processIdentifier
-  ) -> [NSRect] {
+  ) -> [ParetlyClientWindow] {
     if let environmentForTesting {
       return environmentForTesting.clientWindows
     }
@@ -189,7 +250,7 @@ enum ParetlyCaretRect {
     }
     let screens = NSScreen.screens.map(\.frame)
     let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    return foreignWindowFrames(
+    return foreignWindows(
       from: info,
       screens: screens,
       frontmostPID: frontPID,
@@ -203,8 +264,17 @@ enum ParetlyCaretRect {
     frontmostPID: pid_t?,
     excludingPID pid: pid_t
   ) -> [NSRect] {
+    foreignWindows(from: info, screens: screens, frontmostPID: frontmostPID, excludingPID: pid).map(\.frame)
+  }
+
+  static func foreignWindows(
+    from info: [[String: Any]],
+    screens: [NSRect],
+    frontmostPID: pid_t?,
+    excludingPID pid: pid_t
+  ) -> [ParetlyClientWindow] {
     let primaryHeight = primaryDisplayHeight(screens: screens)
-    var byOwner: [pid_t: [NSRect]] = [:]
+    var byOwner: [pid_t: [ParetlyClientWindow]] = [:]
     var firstForeignOwner: pid_t?
     for window in info {
       let owner = pidValue(window[kCGWindowOwnerPID as String])
@@ -216,22 +286,27 @@ enum ParetlyCaretRect {
         continue
       }
       let frame = appKitRect(bounds, primaryHeight: primaryHeight)
-      guard frame.width > 40, frame.height > 40, frame.width * frame.height >= 80 * 80 else {
+      guard isClientWindow(frame), frame.width * frame.height >= 80 * 80 else {
         continue
       }
       if firstForeignOwner == nil {
         firstForeignOwner = owner
       }
-      byOwner[owner, default: []].append(frame)
+      let windowID = (window[kCGWindowNumber as String] as? NSNumber)?.intValue
+      byOwner[owner, default: []].append(ParetlyClientWindow(windowID: windowID, ownerPID: owner, frame: frame))
     }
     if let frontPID = frontmostPID, frontPID != 0, frontPID != pid,
-       let frames = byOwner[frontPID], !frames.isEmpty {
-      return frames
+       let windows = byOwner[frontPID] {
+      return windows
     }
-    if let fallbackOwner = firstForeignOwner, let frames = byOwner[fallbackOwner] {
-      return frames
+    if let fallbackOwner = firstForeignOwner, let windows = byOwner[fallbackOwner] {
+      return windows
     }
     return []
+  }
+
+  static func frontmostForeignWindowFrames(excludingPID pid: pid_t = ProcessInfo.processInfo.processIdentifier) -> [NSRect] {
+    frontmostForeignWindows(excludingPID: pid).map(\.frame)
   }
 
   static func frontmostForeignWindowFrame(excludingPID pid: pid_t = ProcessInfo.processInfo.processIdentifier) -> NSRect? {
@@ -254,7 +329,7 @@ enum ParetlyCaretRect {
   }
 
   static func typingScreen(screens: [NSRect], mouse: NSPoint, clientWindows: [NSRect]) -> NSRect? {
-    if let frontWindow = frontClientWindow(in: clientWindows),
+    if let frontWindow = clientWindows.first(where: isClientWindow),
        let screen = bestScreen(for: frontWindow, in: screens) {
       return screen
     }
@@ -264,33 +339,33 @@ enum ParetlyCaretRect {
     return nil
   }
 
-  private static func frontClientWindow(in clientWindows: [NSRect]) -> NSRect? {
-    clientWindows.first { $0.width > 40 && $0.height > 40 }
+  private static func isClientWindow(_ frame: NSRect) -> Bool {
+    frame.width > 40 && frame.height > 40
+  }
+
+  private static func frontClientWindow(in clientWindows: [ParetlyClientWindow]) -> ParetlyClientWindow? {
+    clientWindows.first { isClientWindow($0.frame) }
   }
 
   private static func canReuseLastValid(
-    _ lastValid: NSRect,
+    _ lastValid: ParetlyCaretCache,
     screens: [NSRect],
     mouse: NSPoint,
-    clientWindows: [NSRect]
+    frontWindow: ParetlyClientWindow?
   ) -> Bool {
-    let frontWindow = frontClientWindow(in: clientWindows)
-    let activeWindows = frontWindow.map { [$0] } ?? []
-    guard isUsable(lastValid, screens: screens, clientWindows: activeWindows) else {
-      return false
-    }
+    let rect = lastValid.rect
     if let frontWindow {
-      return frontWindow.contains(lastValid.origin) && frontWindow.intersects(normalized(lastValid))
+      guard lastValid.matches(frontWindow) else { return false }
+      let frame = frontWindow.frame
+      return isUsable(rect, screens: screens, clientWindows: [frame])
+        && frame.contains(rect.origin) && frame.intersects(normalized(rect))
     }
-    let typing = typingScreen(screens: screens, mouse: mouse, clientWindows: activeWindows)
-    if let typing, !typing.intersects(lastValid) {
-      return false
-    }
-    return true
+    guard isUsable(rect, screens: screens, clientWindows: []) else { return false }
+    let typing = typingScreen(screens: screens, mouse: mouse, clientWindows: [])
+    return typing?.intersects(rect) ?? true
   }
 
-  private static func fallback(screens: [NSRect], mouse: NSPoint, clientWindows: [NSRect]) -> NSRect {
-    let frontWindow = frontClientWindow(in: clientWindows)
+  private static func fallback(screens: [NSRect], mouse: NSPoint, frontWindow: NSRect?) -> NSRect {
     if let window = frontWindow,
        window.contains(mouse),
        let mouseScreen = screens.first(where: { $0.contains(mouse) }) {

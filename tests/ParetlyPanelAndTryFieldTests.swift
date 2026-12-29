@@ -976,6 +976,10 @@ private struct TryFieldHeightProbe: View {
 final class ParetlyCaretRectTests: XCTestCase {
   private let primary = NSRect(x: 0, y: 0, width: 800, height: 900)
   private let secondary = NSRect(x: 800, y: 0, width: 1440, height: 900)
+  private let primaryWindow = NSRect(x: 0, y: 80, width: 800, height: 720)
+  private let spanningWindow = NSRect(x: 520, y: 80, width: 1720, height: 720)
+  private let primaryCaret = NSRect(x: 640, y: 360, width: 1, height: 18)
+  private let secondaryMouse = NSPoint(x: 1250, y: 370)
   private var typora: NSRect { NSRect(x: 900, y: 80, width: 1100, height: 720) }
 
   func testZeroAndGarbageRectsFallBackOntoTheClientScreen() {
@@ -1853,6 +1857,211 @@ final class ParetlyCaretRectTests: XCTestCase {
       )
       XCTAssertFalse(upperScreen.intersects(uncachedPanel.frame))
     }
+  }
+
+  func testHorizontalOverlappingWindowSwitchDropsHiddenPanelCaret() {
+    assertOverlappingWindowSwitch(
+      from: primaryWindow, to: spanningWindow, on: primary, and: secondary,
+      caret: primaryCaret, mouse: secondaryMouse
+    )
+  }
+
+  func testVerticalOverlappingWindowSwitchDropsHiddenPanelCaret() {
+    assertOverlappingWindowSwitch(
+      from: NSRect(x: 160, y: 80, width: 1000, height: 800),
+      to: NSRect(x: 160, y: 680, width: 1000, height: 820),
+      on: NSRect(x: 0, y: 0, width: 1440, height: 900),
+      and: NSRect(x: 0, y: 900, width: 1440, height: 900),
+      caret: NSRect(x: 420, y: 780, width: 1, height: 18),
+      mouse: NSPoint(x: 440, y: 1200)
+    )
+  }
+
+  func testDifferentWindowIDInvalidatesHiddenPanelCaretEvenWithIdenticalFrames() {
+    assertOverlappingWindowSwitch(
+      from: spanningWindow, to: spanningWindow, on: primary, and: secondary,
+      caret: primaryCaret, mouse: secondaryMouse
+    )
+  }
+
+  private func assertOverlappingWindowSwitch(
+    from oldFrame: NSRect, to newFrame: NSRect, on firstScreen: NSRect, and secondScreen: NSRect,
+    caret: NSRect, mouse: NSPoint
+  ) {
+    XCTAssertTrue(oldFrame.contains(caret) && newFrame.contains(caret))
+    let screens = [firstScreen, secondScreen]
+    let panel = makeCaretPanel(screens: screens)
+    defer { panel.orderOut(nil) }
+    let old = ParetlyClientWindow(windowID: 10, ownerPID: 101, frame: oldFrame)
+    let invalidCarets: [NSRect] = [
+      .zero,
+      NSRect(x: CGFloat.nan, y: caret.minY, width: 1, height: 18),
+      NSRect(x: 5000, y: 5000, width: 1, height: 18)
+    ]
+    for pid: pid_t in [101, 202] {
+      let front = ParetlyClientWindow(windowID: 11, ownerPID: pid, frame: newFrame)
+      let windows = pid == old.ownerPID ? [front, old] : [front]
+      for invalid in invalidCarets {
+        let scenario = "ownerPID=\(pid), client=\(invalid)"
+        ParetlyCaretRect.withEnvironmentForTesting(screens: screens, mouse: caret.origin, clientWindows: [old]) {
+          showCandidates(panel, at: caret)
+          XCTAssertEqual(panel.position, caret, scenario)
+          XCTAssertTrue(firstScreen.contains(panel.frame), scenario)
+          panel.hide()
+        }
+        ParetlyCaretRect.withEnvironmentForTesting(screens: screens, mouse: mouse, clientWindows: windows) {
+          showCandidates(panel, at: invalid)
+          XCTAssertEqual(panel.position, NSRect(origin: mouse, size: NSSize(width: 1, height: 18)), scenario)
+          XCTAssertTrue(secondScreen.contains(panel.frame), "\(scenario), frame=\(panel.frame)")
+          XCTAssertFalse(firstScreen.intersects(panel.frame), scenario)
+          panel.hide()
+        }
+      }
+    }
+  }
+
+  func testFrameOnlySwitchDropsCaretAndSwitchingBackDoesNotRestoreIt() {
+    let screens = [primary, secondary]
+    let panel = makeCaretPanel(screens: screens)
+    defer { panel.orderOut(nil) }
+    let mouse = NSPoint(x: 700, y: 400)
+    ParetlyCaretRect.withEnvironmentForTesting(screens: screens, mouse: mouse, clientWindows: [primaryWindow]) {
+      showCandidates(panel, at: primaryCaret)
+      XCTAssertEqual(panel.position, primaryCaret)
+      panel.hide()
+      ParetlyCaretRect.withEnvironmentForTesting(
+        screens: screens, mouse: secondaryMouse, clientWindows: [spanningWindow, primaryWindow]
+      ) {
+        showCandidates(panel, at: .zero)
+        XCTAssertEqual(panel.position.origin, secondaryMouse)
+        XCTAssertTrue(secondary.contains(panel.frame))
+        panel.hide()
+      }
+      panel.adoptClientRect(.zero)
+      XCTAssertEqual(panel.position.origin, mouse)
+    }
+  }
+
+  func testLegacyResolverNormalizesCachedCaretAndChecksScreenWithoutWindows() {
+    let screens = [primary, secondary]
+    let mouse = primaryCaret.origin
+    ParetlyCaretRect.withEnvironmentForTesting(screens: screens, mouse: mouse, clientWindows: []) {
+      let first = ParetlyCaretRect.resolve(
+        client: primaryCaret, screens: screens, lastValid: nil, mouse: mouse, clientWindows: []
+      )
+      XCTAssertEqual(first.lastValid, primaryCaret)
+    }
+
+    var narrow = primaryCaret
+    narrow.size.width = 0.5
+    let reused = ParetlyCaretRect.resolve(
+      client: .zero, screens: screens, lastValid: narrow, mouse: mouse, clientWindows: []
+    )
+    XCTAssertEqual(reused.rect, primaryCaret)
+    XCTAssertEqual(reused.lastValid, primaryCaret)
+    let switched = ParetlyCaretRect.resolve(
+      client: .zero, screens: screens, lastValid: reused.lastValid, mouse: secondaryMouse, clientWindows: []
+    )
+    XCTAssertEqual(switched.rect.origin, secondaryMouse)
+    XCTAssertNil(switched.lastValid)
+  }
+
+  func testSameWindowKeepsSmallerOverlapCaretAfterHideUntilClearCaretCache() {
+    let screens = [primary, secondary]
+    let panel = makeCaretPanel(screens: screens)
+    defer { panel.orderOut(nil) }
+    let window = ParetlyClientWindow(windowID: 10, ownerPID: 101, frame: spanningWindow)
+    ParetlyCaretRect.withEnvironmentForTesting(screens: screens, mouse: secondaryMouse, clientWindows: [window]) {
+      showCandidates(panel, at: primaryCaret)
+      panel.hide()
+      showCandidates(panel, at: .zero)
+      XCTAssertEqual(panel.position, primaryCaret)
+      XCTAssertTrue(primary.contains(panel.frame))
+      XCTAssertFalse(secondary.intersects(panel.frame))
+
+      panel.hide()
+      panel.clearCaretCache()
+      showCandidates(panel, at: .zero)
+      XCTAssertEqual(panel.position.origin, secondaryMouse)
+      XCTAssertTrue(secondary.contains(panel.frame))
+      XCTAssertFalse(primary.intersects(panel.frame))
+    }
+  }
+
+  func testCaretCacheRequiresMatchingWindowIDOwnerAndFrameWithinOnePoint() {
+    let screens = [primary, secondary]
+    let frame = spanningWindow
+    let window = ParetlyClientWindow(windowID: 10, ownerPID: 101, frame: frame)
+    let first = ParetlyCaretRect.resolve(
+      client: primaryCaret, screens: screens, lastValid: nil, mouse: secondaryMouse, clientWindows: [window]
+    )
+    XCTAssertEqual(first.lastValid, ParetlyCaretCache(
+      rect: primaryCaret, windowID: 10, ownerPID: 101, windowFrame: frame
+    ))
+    let shifted = ParetlyClientWindow(windowID: 10, ownerPID: 101, frame: frame.offsetBy(dx: 1, dy: -1))
+    let reused = ParetlyCaretRect.resolve(
+      client: .zero, screens: screens, lastValid: first.lastValid, mouse: secondaryMouse, clientWindows: [shifted]
+    )
+    XCTAssertEqual(reused.rect, primaryCaret)
+    XCTAssertEqual(reused.lastValid, first.lastValid)
+
+    for changed in [
+      ParetlyClientWindow(windowID: 11, ownerPID: 101, frame: frame),
+      ParetlyClientWindow(windowID: nil, ownerPID: 101, frame: frame),
+      ParetlyClientWindow(windowID: 10, ownerPID: 202, frame: frame),
+      ParetlyClientWindow(windowID: 10, ownerPID: nil, frame: frame),
+      ParetlyClientWindow(windowID: 10, ownerPID: 101, frame: frame.offsetBy(dx: 0, dy: 1.5)),
+      ParetlyClientWindow(windowID: 10, ownerPID: 101, frame: NSRect(x: 520, y: 80, width: 1718, height: 720))
+    ] {
+      // Check both losing and gaining identity information.
+      for (before, after) in [(window, changed), (changed, window)] {
+        let cached = ParetlyCaretRect.resolve(
+          client: primaryCaret, screens: screens, lastValid: nil, mouse: secondaryMouse, clientWindows: [before]
+        )
+        XCTAssertEqual(cached.lastValid?.rect, primaryCaret, "\(before)")
+        let switched = ParetlyCaretRect.resolve(
+          client: .zero, screens: screens, lastValid: cached.lastValid, mouse: secondaryMouse, clientWindows: [after]
+        )
+        XCTAssertEqual(switched.rect.origin, secondaryMouse, "\(before) -> \(after)")
+        XCTAssertNil(switched.lastValid, "\(before) -> \(after)")
+      }
+    }
+  }
+
+  func testForeignWindowsRetainWindowNumberAndOwnerAlongsideFrame() {
+    let bounds = ["X": 0.0, "Y": 100.0, "Width": 800.0, "Height": 720.0]
+    let info: [String: Any] = [
+      kCGWindowOwnerPID as String: 101,
+      kCGWindowLayer as String: 0,
+      kCGWindowBounds as String: bounds
+    ]
+    var front = info
+    front[kCGWindowNumber as String] = NSNumber(value: 10)
+    let windows = ParetlyCaretRect.foreignWindows(
+      from: [front, info], screens: [primary, secondary], frontmostPID: 101, excludingPID: 999
+    )
+    XCTAssertEqual(windows, [
+      ParetlyClientWindow(windowID: 10, ownerPID: 101, frame: primaryWindow),
+      ParetlyClientWindow(windowID: nil, ownerPID: 101, frame: primaryWindow)
+    ])
+  }
+
+  private func makeCaretPanel(screens: [NSRect]) -> SquirrelPanel {
+    let panel = SquirrelPanel(position: .zero)
+    panel.screenFramesForTesting = screens
+    let config = RoundedBubbleConfig()
+    panel.load(config: config, forDarkMode: false)
+    panel.load(config: config, forDarkMode: true)
+    return panel
+  }
+
+  private func showCandidates(_ panel: SquirrelPanel, at client: NSRect) {
+    panel.adoptClientRect(client)
+    panel.update(
+      preedit: "ni", selRange: NSRange(location: 0, length: 2), caretPos: 2,
+      candidates: ["你", "好"], comments: ["", ""], labels: ["1", "2"],
+      highlighted: 0, page: 0, lastPage: true, update: true
+    )
   }
 
   func testSpanningWindowWithoutCacheFallsBackToLargestOverlapScreenWhenMouseIsOutsideWindow() {

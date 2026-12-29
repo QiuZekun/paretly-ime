@@ -199,6 +199,7 @@ final class SquirrelInputController: IMKInputController, SquirrelPanelInput {
     // print("[DEBUG] deactivateServer: \(sender ?? "nil")")
     hidePalettes()
     commitComposition(sender)
+    NSApp.squirrelAppDelegate.panel?.clearCaretCache()
     client = nil
   }
 
